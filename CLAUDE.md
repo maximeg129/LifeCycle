@@ -4833,6 +4833,113 @@ que le reste de cette restructuration) — le panneau inline, ses flèches préc
 partage visuel avec le dialogue sont invérifiables visuellement dans ce sandbox ; à confirmer par
 l'utilisateur au premier rendu réel.
 
+## Audit du texte d'un ami décrivant un coach concurrent — 3 points bas risque intégrés, 6 grands paris consciemment différés
+
+Retour utilisateur : un long message collé, écrit par un ami (un des trois créateurs — "Raymon,
+Anneke and me", l'un scientifique) d'un coach cycliste concurrent, décrivant ce que fait son
+produit (sourcing scientifique par règle, planification multi-sport unifiée, maladie/courbatures/
+alcool/cycle menstruel affectant le plan, VO2max/puissance critique/durabilité, muscu/course à
+pied/natation/triathlon, météo avec seuil personnel, chaîne vêlo comptant les km mouillés double) —
+"Can you consider the text below from a friend and integrate all this in our app."
+
+**Audit mené par lecture du code avant tout changement** (même discipline que "Audit Join Cycling"/
+"Refonte inspirée de Frive/Join" plus haut — jamais une adoption aveugle d'une description d'un
+produit tiers) plutôt qu'une implémentation à l'aveugle d'une demande qui mélange des correctifs
+mineurs et des pivots de produit majeurs :
+
+**Déjà couvert, parfois plus rigoureusement que décrit** — le sourcing par règle avec niveau de
+preuve (fort/modéré/faible/convention/hypothèse, R-numérotées) existe déjà en profondeur
+(`src/domain/cycling/evidence/`, documenté dans quasiment chaque section de ce fichier) ; météo
+dégradée → home trainer, muscu programmée à distance des séances clé (`checkTimingBeforeKeySession`,
+S05), mauvaise nuit → séance ajustée, longue sortie → fourchette glucides, analyse IA après chaque
+sortie, planification en phases/blocks/repos/taper, lien plan↔sorties — tous déjà construits et
+documentés plus haut dans ce fichier.
+
+**3 points bas risque, intégrés dans ce chantier** :
+- **Maladie/courbatures/alcool comme signaux de récupération** — `HealthMetric`/`HealthMetricLike`
+  (`lifestyle-types.ts`) gagnent `isIll`/`muscleSoreness` (0-10)/`alcoholUnits`, manuels uniquement
+  (`LogMetricDialog`, aucun équivalent Intervals.icu/WHOOP à fusionner). `computeReadiness()` :
+  `isIll` PLAFONNE le score à 15 (constante plate — `ILLNESS_READINESS_OVERRIDE` — un choix produit,
+  pas une valeur sourcée, même statut que `SEVERE_WIND_THRESHOLD_KMH`/`READINESS_TREND_FULL_SWING_PCT` ;
+  une maladie n'a pas de "degré" qui aurait un sens à moyenner, contrairement au stress/l'humeur) ;
+  `muscleSoreness` rejoint la moyenne comme une composante de plus, inversée comme `stressScore`
+  (0 courbature → 100). **L'alcool, lui, n'est JAMAIS une composante numérique** — texte source :
+  "alcohol noted as a possible explanation" — nouvelle fonction pure `buildRecoveryNotes()` compose
+  des notes texte-libre (maladie/courbatures élevées/alcool) relayées TELLES QUELLES au coach IA via
+  un nouveau champ `recoveryNotes` sur `recovery` (`dailyWorkoutRecommendation`/
+  `dailyStrengthRecommendation`), avec une règle de prompt partagée (`RECOVERY_NOTES_GUIDANCE`,
+  fichier plain — même raison que `structured-workout-syntax.ts`, voir "Un fichier 'use server' ne
+  peut exporter QUE des fonctions async" plus bas) qui interdit explicitement de traiter l'alcool
+  comme un verdict en soi.
+- **Limite de vent personnelle** — texte source : "a ride moves indoors when rain or wind passes
+  your own limit." `SEVERE_WIND_THRESHOLD_KMH` (`ai/weather.ts`, 40 km/h) était une constante plate
+  unique pour tous les athlètes. `isSevereWeather(forecast, windLimitKmh = SEVERE_WIND_THRESHOLD_KMH)`
+  accepte désormais un seuil personnalisé — comportement IDENTIQUE pour tout appelant qui ne le
+  passe pas. Nouveau doc singleton `users/{uid}/settings/weatherPreferences` (`windLimitKmh?:
+  number`, hook `useWeatherPreferences()`, même patron "un doc par préoccupation" que
+  `settings/trainingPreferences`/`settings/biometrics` — aucune règle Firestore dédiée nécessaire)
+  + `WeatherPreferencesCard` (Réglages, après Rappels). `dailyWorkoutRecommendation` reçoit ce
+  réglage (`windLimitKmh`, optionnel) et l'utilise partout où `SEVERE_WIND_THRESHOLD_KMH` était cité
+  en dur dans le prompt (texte d'alerte météo inclus) — absent, retombe sur la constante par défaut.
+- **Caveat recherche nutrition** — texte source : "the nutrition numbers... come almost entirely
+  from research on men, and it says so." **Décision consciente de NE PAS affirmer ce fait précis
+  sur R32/R33** (les deux papiers que `metabolism.ts` cite pour Ten-Haaf) : l'accès réseau direct aux
+  papiers originaux est bloqué depuis ce sandbox (même limite documentée partout ailleurs dans ce
+  fichier), donc leur composition exacte par sexe n'a pas pu être vérifiée — l'affirmer comme un fait
+  établi aurait été exactement le genre de "chiffre inventé" que ce projet refuse systématiquement
+  ailleurs. Caveat honnête à la place, dans `/nutrition/fueling` (carte "Méthode de calcul", sous la
+  description du BMR) et dans le commentaire de tête de `metabolism.ts` : la littérature historique
+  en physiologie du sport sur-représente souvent les sujets masculins, composition de CES études
+  précisément non vérifiée depuis ce sandbox, imprécision plus marquée pour une athlète femme
+  possible sans pouvoir la quantifier ici.
+
+**6 points consciemment différés, PAS construits dans ce chantier** — chacun est soit un pivot de
+produit majeur (changer ce que LifeCycle EST), soit une fonctionnalité de santé personnelle
+sensible, soit bloqué par une donnée absente du modèle actuel ; aucun n'est un simple ajout
+mineur comme les 3 ci-dessus, donc aucun n'a été deviné/construit sans confirmation explicite :
+- **Charge d'entraînement unifiée multi-sport** — confirmé par lecture du code : `use-governor.ts`
+  filtre explicitement les activités `WeightTraining` HORS de son calcul
+  (`isReimportedStrengthActivityType`, voir "Revue externe UX/engine — pièce 2" plus haut) — le
+  gouverneur de charge interne est délibérément cycliste (zones de puissance Coggan, %FTP). Unifier
+  muscu/course/natation dans le même signal que le vélo (texte source : "a gym session, a run or a
+  swim counts in the same training load as a ride") toucherait ce module central et plusieurs
+  widgets qui en dépendent (Budget kJ, CTL/ATL/TSB affichés) — un chantier à part entière.
+- **Course à pied, natation, bricks triathlon** — confirmé absent par grep sur tous les flows IA
+  (`Run`/`Swim`/`triathlon`/`brick` n'apparaissent jamais comme une vraie fonctionnalité). Un vrai
+  pivot cycling-only → multi-sport, pas un ajout — contredirait directement l'identité actuelle de
+  l'app ("LifeCycle Pro... centralise les données de performance CYCLISTE", en-tête de ce fichier).
+- **Suivi du cycle menstruel** — confirmé absent par grep. Donnée de santé personnelle sensible
+  (texte source : "if you track it, recovery takes it into account and the rest week can follow
+  it") — nécessiterait une conception d'opt-in explicite, pas une case ajoutée au formulaire
+  existant sans qu'on le demande.
+- **Métrique VO2max** — confirmée absente par grep (les occurrences trouvées sont toutes des
+  mentions incidentes dans d'autres contextes — zones, evidence, ride-analysis). Construirait une
+  nouvelle tuile sur une formule qu'il faudrait d'abord sourcer dans `evidence/constants.ts` selon
+  la discipline `Constant<T>`/`sourced`/`pending` déjà en place — pas improvisée ici.
+- **Km mouillés comptant double pour la cire de chaîne** — texte source : "bike maintenance counts
+  wet kilometres double for the chain wax." Vérifié infaisable proprement avec les données
+  actuelles : `IntervalsActivity` ne porte AUCUN champ de géolocalisation/météo (confirmé par grep
+  sur `interface IntervalsActivity`) — corréler chaque sortie passée à sa météo réelle exigerait un
+  géocodage + un appel météo HISTORIQUE par sortie, une vraie nouvelle infrastructure, pas un calcul
+  dérivable des données déjà en main (contrairement aux 3 points construits ci-dessus). Deviner un
+  multiplicateur sans cette donnée réelle serait exactement le genre de "chiffre inventé" que ce
+  projet refuse ailleurs.
+- **"Morning briefing"/avertissements type "semaines fatiguées sans progrès"** — chevauche déjà
+  partiellement `TodayGreeting`/`ReadinessStrip`/`TrainingPlanTab` (Aujourd'hui) et
+  `PlanAttentionBadge`/`checkLoadProgressionWithoutDeload` (vigilance du plan), mais aucun digest
+  proactif unique n'existe sous cette forme précise — une vraie nouvelle fonctionnalité de synthèse/
+  notification, pas un correctif ponctuel comme les 3 ci-dessus.
+
+Tests (`lifestyle-types.test.ts`, 10 nouveaux — override maladie, moyenne courbatures,
+`buildRecoveryNotes` ×5, `mergeDailyWellness`/`pickLatestWithData` passthrough des 3 nouveaux
+champs ; `weather.test.ts`, 1 nouveau pour le seuil de vent personnalisé) — 1001/1001 au total,
+tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico` que le reste de ce
+fichier) — `LogMetricDialog`/`WeatherPreferencesCard` sont invérifiables visuellement dans ce
+sandbox ; comme pour tout correctif de prompt précédent, le comportement réel de
+`recoveryNotes`/`RECOVERY_NOTES_GUIDANCE` est invérifiable sans `ANTHROPIC_API_KEY` — à confirmer
+par l'utilisateur au premier usage réel. Les 6 points différés restent ouverts pour une future
+discussion explicite plutôt que construits à l'aveugle.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

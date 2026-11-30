@@ -102,9 +102,19 @@ export const SEVERE_WIND_THRESHOLD_KMH = 40
 /** Open-Meteo weather codes considered too degraded for an outdoor ride: heavy/violent rain or snow, any thunderstorm. Moderate rain/snow and plain fog are left out — inconvenient, not unsafe/unrideable on their own. */
 const SEVERE_WEATHER_CODES = new Set([65, 75, 82, 95, 96, 99])
 
-/** True when the forecast is bad enough that an outdoor ride should be swapped for an indoor/home-trainer alternative — wind at or above SEVERE_WIND_THRESHOLD_KMH, or a weather code for heavy rain/snow/thunderstorm. Never guesses off an error fallback (no real data to judge). */
-export function isSevereWeather(forecast: WeatherForecast): boolean {
+/**
+ * True when the forecast is bad enough that an outdoor ride should be
+ * swapped for an indoor/home-trainer alternative — wind at or above
+ * `windLimitKmh`, or a weather code for heavy rain/snow/thunderstorm. Never
+ * guesses off an error fallback (no real data to judge).
+ *
+ * `windLimitKmh` defaults to SEVERE_WIND_THRESHOLD_KMH but can be overridden
+ * per athlete — "a ride moves indoors when rain or wind passes your own
+ * limit" (texte d'un ami décrivant un coach concurrent, voir CLAUDE.md) —
+ * the flat app-wide constant simply wasn't personal before this.
+ */
+export function isSevereWeather(forecast: WeatherForecast, windLimitKmh: number = SEVERE_WIND_THRESHOLD_KMH): boolean {
   if (forecast.error) return false
-  if (forecast.windSpeedKmh >= SEVERE_WIND_THRESHOLD_KMH) return true
+  if (forecast.windSpeedKmh >= windLimitKmh) return true
   return forecast.weatherCode != null && SEVERE_WEATHER_CODES.has(forecast.weatherCode)
 }

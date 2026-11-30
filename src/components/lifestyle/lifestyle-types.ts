@@ -13,6 +13,25 @@ export interface HealthMetric {
   stressScore?: number // 0-100, lower is better
   mood?: number // 0-10
   bedTime?: string // 'HH:mm'
+  /**
+   * Malade aujourd'hui — manuel uniquement, aucun équivalent Intervals.icu/
+   * WHOOP à fusionner ici (voir mergeDailyWellness). Intégration du texte
+   * d'un ami décrivant un coach concurrent (CLAUDE.md) : "sickness... and
+   * injuries changing the plan". Un booléen plutôt qu'une sévérité graduée
+   * — une maladie n'a pas de "degré" qui aurait un sens à moyenner avec le
+   * reste, voir computeReadiness() ci-dessous.
+   */
+  isIll?: boolean
+  /** Courbatures (0-10, 0 = aucune, 10 = très élevées) — manuel uniquement, même raison que isIll. */
+  muscleSoreness?: number
+  /**
+   * Verres standards d'alcool consommés — manuel uniquement. Jamais une
+   * composante du score readiness (voir computeReadiness ci-dessous) :
+   * purement informatif, une explication POSSIBLE à citer si HRV/sommeil
+   * sont par ailleurs dégradés, jamais un jugement en soi — "alcohol noted
+   * as a possible explanation" (texte source).
+   */
+  alcoholUnits?: number
   createdAt?: unknown
   updatedAt?: unknown
 }
@@ -83,6 +102,9 @@ export interface HealthMetricLike {
   restingHR?: number
   stressScore?: number
   mood?: number
+  isIll?: boolean
+  muscleSoreness?: number
+  alcoholUnits?: number
 }
 
 function dayIdFromMetric(m: HealthMetricLike): string | null {
@@ -171,6 +193,11 @@ export function mergeDailyWellness(manual: HealthMetricLike | undefined, wellnes
     restingHR: manual?.restingHR ?? wellness.restingHR,
     stressScore: manual?.stressScore, // no reliable auto-synced equivalent — manual only
     mood: manual?.mood ?? wellness.mood,
+    // Mêmes raisons que stressScore — aucune source auto-synced n'expose
+    // "malade"/"courbatures"/"alcool", manuel uniquement.
+    isIll: manual?.isIll,
+    muscleSoreness: manual?.muscleSoreness,
+    alcoholUnits: manual?.alcoholUnits,
   }
 }
 
@@ -201,7 +228,7 @@ export function buildMergedDailySeries(manualMetrics: HealthMetricLike[], wellne
 export function pickLatestWithData<T extends HealthMetricLike>(series: (T & { dayId: string })[]): (T & { dayId: string }) | undefined {
   for (let i = series.length - 1; i >= 0; i--) {
     const d = series[i]
-    if (d.sleepHours !== undefined || d.sleepQuality !== undefined || d.hrv !== undefined || d.restingHR !== undefined || d.stressScore !== undefined || d.mood !== undefined) {
+    if (d.sleepHours !== undefined || d.sleepQuality !== undefined || d.hrv !== undefined || d.restingHR !== undefined || d.stressScore !== undefined || d.mood !== undefined || d.isIll !== undefined || d.muscleSoreness !== undefined || d.alcoholUnits !== undefined) {
       return d
     }
   }
@@ -353,15 +380,31 @@ function trendReadinessScore(series: DatedValue[], referenceIso: string, favorab
  * qu'une parmi 3 à 5 dans une moyenne, jamais affichée isolément comme
  * "HRV en baisse = fatigue" (forbidden-hrv-sign-fatigue-freshness).
  */
+/**
+ * Readiness plafonné quand l'athlète se signale malade aujourd'hui —
+ * intégration du texte d'un ami décrivant un coach concurrent (CLAUDE.md) :
+ * "sickness... changing the plan". Une maladie n'a pas de "degré" qui aurait
+ * un sens à moyenner comme une composante parmi d'autres (contrairement au
+ * stress/l'humeur) — elle prime sur tout le reste du calcul. Constante
+ * plate, un choix produit, PAS une valeur sourcée de la littérature — même
+ * statut que SEVERE_WIND_THRESHOLD_KMH (ai/weather.ts) ou
+ * READINESS_TREND_FULL_SWING_PCT ci-dessus.
+ */
+const ILLNESS_READINESS_OVERRIDE = 15
+
 export function computeReadiness(
   latest: (HealthMetricLike & { dayId?: string }) | undefined,
   history?: (HealthMetricLike & { dayId: string })[]
 ): number | null {
   if (!latest) return null
+  if (latest.isIll) return ILLNESS_READINESS_OVERRIDE
   const parts: number[] = []
   if (latest.sleepQuality !== undefined) parts.push(latest.sleepQuality)
   if (latest.stressScore !== undefined) parts.push(100 - latest.stressScore)
   if (latest.mood !== undefined) parts.push(latest.mood * 10)
+  // Courbatures (0-10, 0=aucune) — même traitement que stressScore : une
+  // composante de plus dans la moyenne, inversée (0 courbature → 100).
+  if (latest.muscleSoreness !== undefined) parts.push(100 - latest.muscleSoreness * 10)
 
   if (history && latest.dayId) {
     const referenceIso = latest.dayId
@@ -397,4 +440,30 @@ export function computeGoalProgress(goal: { metric: GoalMetric; target: number; 
   // direction === 'max': being under target is 100%, going over degrades the score
   const pct = currentAvg <= goal.target ? 100 : Math.max(0, Math.round((goal.target / currentAvg) * 100))
   return { currentAvg, pct, met: currentAvg <= goal.target }
+}
+
+/**
+ * Notes contextuelles (maladie, courbatures, alcool) à citer TELLES QUELLES
+ * au coach IA — jamais mélangées mathématiquement dans un score composite.
+ * Intégration du texte d'un ami décrivant un coach concurrent (CLAUDE.md) :
+ * "sickness, muscle soreness and injuries changing the plan, and alcohol
+ * noted as a possible explanation." L'alcool en particulier n'est jamais un
+ * signal négatif à lui seul ici — seulement une explication PLAUSIBLE à
+ * citer si HRV/sommeil sont par ailleurs dégradés, jamais un jugement.
+ * `[]` (jamais une note vide ou un repli inventé) si `latest` est absent ou
+ * si aucun des trois champs n'est renseigné ce jour-là.
+ */
+export function buildRecoveryNotes(latest: HealthMetricLike | undefined): string[] {
+  if (!latest) return []
+  const notes: string[] = []
+  if (latest.isIll) {
+    notes.push("Athlète malade aujourd'hui — privilégier repos complet ou séance très légère, quel que soit le reste du contexte.")
+  }
+  if (latest.muscleSoreness != null && latest.muscleSoreness >= 7) {
+    notes.push(`Courbatures élevées signalées (${latest.muscleSoreness}/10) — éviter de solliciter à nouveau les mêmes groupes musculaires aujourd'hui.`)
+  }
+  if (latest.alcoholUnits != null && latest.alcoholUnits > 0) {
+    notes.push(`${latest.alcoholUnits} verre(s) d'alcool signalé(s) — explication POSSIBLE, pas certaine, d'un HRV/sommeil dégradé ce jour ; ne jamais la traiter comme un verdict en soi.`)
+  }
+  return notes
 }

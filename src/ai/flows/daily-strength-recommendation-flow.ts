@@ -23,6 +23,7 @@ import { STRENGTH_TRAINING_GUIDANCE } from './strength-training-guidance';
 import { STRENGTH_SESSION_VALIDATION_GUIDANCE } from './strength-session-validation-guidance';
 import { MovementPatternEnum, StrengthExerciseSchema } from './strength-exercise-schema';
 import { PHASE_GUIDANCE } from './phase-guidance';
+import { RECOVERY_NOTES_GUIDANCE } from './recovery-notes-guidance';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 
@@ -48,6 +49,7 @@ const DailyStrengthRecommendationInputSchema = z.object({
     restingHR: z.number().optional(),
     restingHRTrend: z.enum(['favorable', 'stable', 'defavorable']).nullable().optional().describe('Tendance FC repos réelle, même fenêtre 7j vs 28j que hrvTrend — favorable = FC repos en baisse.'),
     readiness: z.number().optional().describe('0-100, formule transparente sleep/stress/mood/HRV/FC repos déjà calculée côté app.'),
+    recoveryNotes: z.array(z.string()).optional().describe("0-3 notes contextuelles saisies manuellement par l'athlète (maladie, courbatures, alcool) — voir system prompt pour comment les traiter."),
   }).optional().describe('Récupération de la nuit passée — une mauvaise récupération doit réduire le volume/l\'intensité de CETTE séance (favoriser sessionType "entretien" plutôt que "principale"), même principe que dailyWorkoutRecommendation côté vélo.'),
   coachContext: z.string().optional().describe('Structured Coach Memory context block (injuries, lifestyle, goals, remembered facts, kJ budget, internal load governor) — prefixed to the system prompt when present.'),
   retryFeedback: z.string().optional().describe('Présent uniquement lors d\'un nouvel appel après qu\'une tentative précédente a été rejetée par la vérification déterministe S05 (voir strengthSessionValidator.ts) — décrit EXACTEMENT la violation bloquante à corriger cette fois (ex. couverture de patterns insuffisante). Absent au premier appel.'),
@@ -118,6 +120,7 @@ export async function dailyStrengthRecommendation(input: DailyStrengthRecommenda
       `HRV : ${r.hrv != null ? `${r.hrv}ms` : 'n/a'}${r.hrvTrend ? ` — tendance ${r.hrvTrend}` : ''}`,
       `FC repos : ${r.restingHR != null ? `${r.restingHR}bpm` : 'n/a'}${r.restingHRTrend ? ` — tendance ${r.restingHRTrend}` : ''}`,
       `Readiness : ${r.readiness != null ? `${r.readiness}/100` : 'n/a'}`,
+      ...(r.recoveryNotes && r.recoveryNotes.length > 0 ? [`Notes saisies par l'athlète : ${r.recoveryNotes.join(' / ')}`] : []),
     ].join('\n'));
   }
 
@@ -137,6 +140,7 @@ Règles impératives :
 - Si la FTP/le poids est fourni, ancre le rationale dans des chiffres réels quand pertinent (ex. charge en
   kg plutôt qu'en %1RM seul, si le contexte le permet) — sinon reste en %1RM/ressenti, ne l'invente jamais.
 - S'il y a une blessure active, adapte le contenu et mentionne l'adaptation dans le rationale.
+- ${RECOVERY_NOTES_GUIDANCE}
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
 - ${STRENGTH_TRAINING_GUIDANCE}
 - ${STRENGTH_SESSION_VALIDATION_GUIDANCE}

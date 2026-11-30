@@ -36,6 +36,8 @@ import { recentStrengthSessionPatterns } from './strength-session-plan-types'
 import { validateStrengthSession, describeBlockedStrengthChecks, MAX_STRENGTH_GENERATION_ATTEMPTS } from '@/domain/cycling/validation/strengthSessionValidator'
 import { useGenerateWeekSessions } from './use-generate-week-sessions'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
+import { buildRecoveryNotes } from '@/components/lifestyle/lifestyle-types'
+import { useWeatherPreferences } from './use-weather-preferences'
 import { describeActionDispatchError } from '@/lib/utils'
 
 interface IntervalsCredentialsDoc {
@@ -90,6 +92,9 @@ export function useDailyWorkout() {
   // Santé — a bad night should measurably change today's proposal, not
   // just the training-load side of the decision.
   const lifestyle = useLifestyleData()
+  // Seuil personnel de vent (/settings) — "a ride moves indoors when rain
+  // or wind passes your own limit" (texte d'un ami, voir CLAUDE.md).
+  const weatherPrefs = useWeatherPreferences()
   const powerCurve = usePowerCurve()
   const powerRecords = [powerCurve.data?.shortRecord, powerCurve.data?.mediumRecord, powerCurve.data?.longRecord].filter((r): r is PowerRecord => !!r)
   const enduranceIndex = fitEnduranceCurve(powerRecords)?.enduranceIndex ?? null
@@ -245,6 +250,7 @@ export function useDailyWorkout() {
           restingHR: lifestyle.latest.restingHR,
           restingHRTrend: signalToTrendLabel(governor.signals.restingHR),
           readiness: lifestyle.readiness ?? undefined,
+          recoveryNotes: buildRecoveryNotes(lifestyle.latest),
         } : undefined,
         coachContext,
         // ride n'est jamais fourni quand indoorRequested est vrai (voir
@@ -253,6 +259,7 @@ export function useDailyWorkout() {
         // suffit à déclencher l'adaptation home trainer côté flow.
         ride: indoorRequested ? undefined : ride,
         indoorRequested,
+        windLimitKmh: weatherPrefs.data?.windLimitKmh,
       })
       if (!result.ok) {
         toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de séance", description: result.error })
@@ -287,7 +294,7 @@ export function useDailyWorkout() {
     } finally {
       setIsGenerating(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, governor.signals.hrvTrend, governor.signals.restingHR, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, recentActivities.data, planWeek, todaysPlanSession, todaysPlanSessionIsStrength, lifestyle.latest, lifestyle.readiness, toast])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, governor.signals.hrvTrend, governor.signals.restingHR, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, recentActivities.data, planWeek, todaysPlanSession, todaysPlanSessionIsStrength, lifestyle.latest, lifestyle.readiness, weatherPrefs.data, toast])
 
   const sendToIntervals = useCallback(async (proposal: DailyWorkoutRecommendationOutput): Promise<boolean> => {
     if (!creds?.intervalsAthleteId || !creds?.intervalsApiKey) {
@@ -476,6 +483,7 @@ export function useDailyWorkout() {
             restingHR: lifestyle.latest.restingHR,
             restingHRTrend: signalToTrendLabel(governor.signals.restingHR),
             readiness: lifestyle.readiness ?? undefined,
+            recoveryNotes: buildRecoveryNotes(lifestyle.latest),
           } : undefined,
           coachContext,
           retryFeedback,

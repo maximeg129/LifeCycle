@@ -25,6 +25,7 @@ import { DangerZoneCard } from '@/components/settings/danger-zone-card'
 import { StravaCard } from '@/components/settings/strava-card'
 import { IntervalsOAuthCard } from '@/components/settings/intervals-oauth-card'
 import { PushNotificationsCard } from '@/components/settings/push-notifications-card'
+import { WeatherPreferencesCard } from '@/components/settings/weather-preferences-card'
 import { SyncButton } from '@/components/cycling/sync-button'
 import { useOverdueCounts } from '@/components/layout/use-overdue-counts'
 
@@ -290,6 +291,13 @@ export default function SettingsPage() {
 
         {/* ── Rappels ──────────────────────────────────────────────── */}
         <NotificationPrefsCard />
+
+        {/* ── Limite de vent personnelle (intégration du texte d'un ami
+            décrivant un coach concurrent, voir CLAUDE.md) : "a ride moves
+            indoors when rain or wind passes your own limit" — remplace la
+            constante plate unique SEVERE_WIND_THRESHOLD_KMH par un réglage
+            par athlète. */}
+        <WeatherPreferencesCard />
 
         {/* ── Autres modules ───────────────────────────────────────────
             Vie & Santé et Finances ne sont plus dans la nav principale

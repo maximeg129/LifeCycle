@@ -16,6 +16,7 @@ import {
   previousValue,
   vitalTrend,
   formatSleepDuration,
+  buildRecoveryNotes,
   type HealthMetricLike,
 } from './lifestyle-types'
 
@@ -94,6 +95,47 @@ describe('computeReadiness', () => {
 
   it('works with a partial entry', () => {
     expect(computeReadiness({ date: null, sleepQuality: 60 })).toBe(60)
+  })
+
+  // Intégration du texte d'un ami décrivant un coach concurrent (CLAUDE.md) :
+  // "sickness... changing the plan" — une maladie plafonne le readiness,
+  // elle ne se moyenne pas avec le reste.
+  it('overrides to a low fixed value when the athlete is marked ill, regardless of other fields', () => {
+    expect(computeReadiness({ date: null, isIll: true, sleepQuality: 95, mood: 10, stressScore: 0 })).toBe(15)
+  })
+
+  it('folds muscle soreness into the average, inverted like stress (0 = no soreness -> 100)', () => {
+    expect(computeReadiness({ date: null, muscleSoreness: 0 })).toBe(100)
+    expect(computeReadiness({ date: null, muscleSoreness: 10 })).toBe(0)
+    // sleepQuality 80, soreness 4 (-> 60): average 70
+    expect(computeReadiness({ date: null, sleepQuality: 80, muscleSoreness: 4 })).toBe(70)
+  })
+})
+
+describe('buildRecoveryNotes', () => {
+  it('is empty without an entry or with no relevant field set', () => {
+    expect(buildRecoveryNotes(undefined)).toEqual([])
+    expect(buildRecoveryNotes({ date: null })).toEqual([])
+    expect(buildRecoveryNotes({ date: null, isIll: false, muscleSoreness: 2, alcoholUnits: 0 })).toEqual([])
+  })
+
+  it('notes illness', () => {
+    expect(buildRecoveryNotes({ date: null, isIll: true })[0]).toContain('malade')
+  })
+
+  it('notes high soreness (>=7) but not a mild one', () => {
+    expect(buildRecoveryNotes({ date: null, muscleSoreness: 7 })[0]).toContain('Courbatures élevées')
+    expect(buildRecoveryNotes({ date: null, muscleSoreness: 6 })).toEqual([])
+  })
+
+  it('notes alcohol as a possible explanation, never a verdict', () => {
+    const notes = buildRecoveryNotes({ date: null, alcoholUnits: 2 })
+    expect(notes[0]).toContain('2 verre')
+    expect(notes[0].toLowerCase()).toContain('possible')
+  })
+
+  it('combines all three when all are present', () => {
+    expect(buildRecoveryNotes({ date: null, isIll: true, muscleSoreness: 8, alcoholUnits: 1 })).toHaveLength(3)
   })
 })
 
@@ -301,6 +343,12 @@ describe('mergeDailyWellness', () => {
   it('is undefined when neither source has data for the day', () => {
     expect(mergeDailyWellness(undefined, undefined)).toBeUndefined()
   })
+
+  it('carries isIll/muscleSoreness/alcoholUnits through from the manual entry only — no wellness equivalent exists', () => {
+    const manual: HealthMetricLike = { date: ts(100), isIll: true, muscleSoreness: 6, alcoholUnits: 2 }
+    const merged = mergeDailyWellness(manual, { hrv: 60 })
+    expect(merged).toMatchObject({ isIll: true, muscleSoreness: 6, alcoholUnits: 2 })
+  })
 })
 
 describe('buildMergedDailySeries', () => {
@@ -336,6 +384,14 @@ describe('pickLatestWithData', () => {
 
   it('is undefined when no day in the series has any data', () => {
     expect(pickLatestWithData([{ date: null, dayId: '2026-03-08' }])).toBeUndefined()
+  })
+
+  it('counts a day where only isIll/muscleSoreness/alcoholUnits was logged as having data', () => {
+    const series = [
+      { date: null, dayId: '2026-03-08' },
+      { date: null, dayId: '2026-03-09', isIll: true },
+    ]
+    expect(pickLatestWithData(series)?.dayId).toBe('2026-03-09')
   })
 })
 
