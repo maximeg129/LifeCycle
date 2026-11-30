@@ -5,6 +5,7 @@ import { format } from 'date-fns'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Checkbox } from '@/components/ui/checkbox'
 import { CrudDialogShell } from '@/components/ui/crud-dialog-shell'
 import { Plus } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
@@ -23,6 +24,7 @@ export function LogMetricDialog({ isAutoSynced }: Props) {
   const { user } = useUser()
   const db = useFirestore()
   const [open, setOpen] = useState(false)
+  const [isIll, setIsIll] = useState(false)
   const { isSaving, submit } = useCrudSubmit()
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -45,8 +47,10 @@ export function LogMetricDialog({ isAutoSynced }: Props) {
     const stressScore = num('stressScore')
     const mood = num('mood')
     const bedTime = fd.get('bedTime')?.toString() || undefined
+    const muscleSoreness = num('muscleSoreness')
+    const alcoholUnits = num('alcoholUnits')
 
-    if ([sleepHours, sleepQuality, hrv, restingHR, stressScore, mood].every((v) => v === undefined) && !bedTime) {
+    if ([sleepHours, sleepQuality, hrv, restingHR, stressScore, mood, muscleSoreness, alcoholUnits].every((v) => v === undefined) && !bedTime && !isIll) {
       toast({ variant: 'destructive', title: 'Renseignez au moins une mesure' })
       return
     }
@@ -64,6 +68,11 @@ export function LogMetricDialog({ isAutoSynced }: Props) {
     if (stressScore !== undefined) metricData.stressScore = stressScore
     if (mood !== undefined) metricData.mood = mood
     if (bedTime) metricData.bedTime = bedTime
+    // Intégration du texte d'un ami décrivant un coach concurrent (CLAUDE.md) :
+    // "sickness, muscle soreness... alcohol noted as a possible explanation."
+    metricData.isIll = isIll
+    if (muscleSoreness !== undefined) metricData.muscleSoreness = muscleSoreness
+    if (alcoholUnits !== undefined) metricData.alcoholUnits = alcoholUnits
 
     const ref = doc(db, `users/${user.uid}/healthMetrics/${dayId}`)
 
@@ -73,6 +82,7 @@ export function LogMetricDialog({ isAutoSynced }: Props) {
     )
     if (ok) {
       setOpen(false)
+      setIsIll(false)
       toast({ title: 'Mesures enregistrées', description: format(date, 'dd/MM/yyyy') })
     }
   }
@@ -139,6 +149,22 @@ export function LogMetricDialog({ isAutoSynced }: Props) {
       <div className="space-y-2">
         <Label htmlFor="bedTime">Heure de coucher</Label>
         <Input id="bedTime" name="bedTime" type="time" />
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-2">
+          <Label htmlFor="muscleSoreness">Courbatures (0-10)</Label>
+          <Input id="muscleSoreness" name="muscleSoreness" type="number" min={0} max={10} placeholder="0" />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="alcoholUnits">Alcool (verres)</Label>
+          <Input id="alcoholUnits" name="alcoholUnits" type="number" min={0} placeholder="0" />
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Checkbox id="isIll" checked={isIll} onCheckedChange={(v) => setIsIll(!!v)} />
+        <Label htmlFor="isIll" className="text-xs font-normal text-muted-foreground">
+          Malade aujourd&apos;hui — le coach IA en tiendra compte pour la séance du jour.
+        </Label>
       </div>
     </CrudDialogShell>
   )

@@ -67,4 +67,12 @@ describe('isSevereWeather', () => {
   it('never treats the error fallback as severe — no real data to judge', () => {
     expect(isSevereWeather(forecast({ windSpeedKmh: 100, weatherCode: 99, error: 'geocoding failed' }))).toBe(false)
   })
+
+  it('honors a personalized wind limit instead of the flat default', () => {
+    // A stricter athlete limit (20 km/h) flags wind that the default (40) would not.
+    expect(isSevereWeather(forecast({ windSpeedKmh: 25 }), 20)).toBe(true)
+    expect(isSevereWeather(forecast({ windSpeedKmh: 15 }), 20)).toBe(false)
+    // A more permissive limit (60 km/h) tolerates wind the default would flag.
+    expect(isSevereWeather(forecast({ windSpeedKmh: 45 }), 60)).toBe(false)
+  })
 })

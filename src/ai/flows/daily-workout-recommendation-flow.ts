@@ -19,6 +19,7 @@ import { STRUCTURED_WORKOUT_SYNTAX } from './structured-workout-syntax';
 import { HOME_TRAINER_ADAPTATION_GUIDANCE } from './home-trainer-adaptation';
 import { ON_BIKE_FUELING_GUIDANCE } from './on-bike-fueling-guidance';
 import { SESSION_TARGET_VOCABULARY_GUIDANCE } from './session-generation-guardrails';
+import { RECOVERY_NOTES_GUIDANCE } from './recovery-notes-guidance';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 
@@ -68,7 +69,9 @@ const DailyWorkoutRecommendationInputSchema = z.object({
     restingHR: z.number().optional().describe('bpm — FC repos de la nuit dernière.'),
     restingHRTrend: z.enum(['favorable', 'stable', 'defavorable']).nullable().optional().describe('Tendance FC repos réelle, même fenêtre 7j vs 28j que hrvTrend — favorable = FC repos en baisse.'),
     readiness: z.number().optional().describe('0-100, score de récupération du device quand disponible (ex. WHOOP via Intervals.icu), sinon un heuristique local léger — un complément, jamais le seul signal à considérer : privilégie hrv/hrvTrend/restingHR/restingHRTrend, plus vérifiables.'),
+    recoveryNotes: z.array(z.string()).optional().describe("0-3 notes contextuelles saisies manuellement par l'athlète (maladie, courbatures, alcool) — voir system prompt pour comment les traiter. Jamais déjà mélangées dans readiness ci-dessus sauf pour la maladie (readiness plafonné bas, voir computeReadiness/ILLNESS_READINESS_OVERRIDE)."),
   }).optional().describe('Last night\'s sleep/HRV/resting HR/readiness, auto-synced from Intervals.icu (or manually logged) — a bad night should measurably change today\'s proposal, not just training load.'),
+  windLimitKmh: z.number().optional().describe("Seuil personnel de vent (km/h) au-delà duquel la sortie passe en home trainer — réglage athlète (/settings), remplace SEVERE_WIND_THRESHOLD_KMH quand fourni. Absent = valeur par défaut de l'app."),
   coachContext: z.string().optional().describe('Structured Coach Memory context block (injuries, lifestyle, goals, remembered facts, kJ budget, internal load governor) — prefixed to the system prompt when present.'),
   ride: z.object({
     location: z.string().describe('Departure location — city/place name, or "lat,lon".'),
@@ -125,12 +128,12 @@ function formatRecentSessions(sessions: DailyWorkoutRecommendationInput['recentS
  * le template littéral du system prompt — plus sûr (pas d'échappement de
  * guillemets à la main) et plus facile à relire.
  */
-function buildRideGuidance(opts: { forceIndoor: boolean; weatherIsSevere: boolean; windIsSignificant: boolean }): string {
-  const { forceIndoor, weatherIsSevere, windIsSignificant } = opts;
+function buildRideGuidance(opts: { forceIndoor: boolean; weatherIsSevere: boolean; windIsSignificant: boolean; windLimitKmh: number }): string {
+  const { forceIndoor, weatherIsSevere, windIsSignificant, windLimitKmh } = opts;
 
   if (forceIndoor) {
     const reason = weatherIsSevere
-      ? `- ALERTE MÉTÉO : la météo prévue pour la sortie est jugée trop dégradée pour rouler dehors (vent ${SEVERE_WIND_THRESHOLD_KMH}+ km/h et/ou pluie/neige forte/orage — voir la météo fournie ci-dessus).`
+      ? `- ALERTE MÉTÉO : la météo prévue pour la sortie est jugée trop dégradée pour rouler dehors (vent ${windLimitKmh}+ km/h et/ou pluie/neige forte/orage — voir la météo fournie ci-dessus).`
       : "- L'athlète a choisi explicitement de rouler en intérieur aujourd'hui (aucune alerte météo, c'est un choix délibéré, pas une contrainte).";
     const alertInstruction = weatherIsSevere
       ? 'Remplis weatherAlert avec 1-2 phrases citant les chiffres réels et expliquant que la séance a été adaptée pour cette raison, et mentionne aussi ce changement dans warnings.'
@@ -217,6 +220,7 @@ export async function dailyWorkoutRecommendation(input: DailyWorkoutRecommendati
       `HRV : ${r.hrv != null ? `${r.hrv}ms` : 'n/a'} — tendance : ${trendLabel(r.hrvTrend)}`,
       `FC repos : ${r.restingHR != null ? `${r.restingHR} bpm` : 'n/a'} — tendance : ${trendLabel(r.restingHRTrend)}`,
       `Readiness (complément, device/heuristique) : ${r.readiness != null ? `${r.readiness}/100` : 'n/a'}`,
+      ...(r.recoveryNotes && r.recoveryNotes.length > 0 ? [`Notes saisies par l'athlète : ${r.recoveryNotes.join(' / ')}`] : []),
     ].join('\n'));
   }
 
@@ -227,6 +231,11 @@ export async function dailyWorkoutRecommendation(input: DailyWorkoutRecommendati
   // breaking the whole proposal — this flow's weather is additive context,
   // unlike cyclingOutfitRecommendation where it's the entire point (see
   // that flow's own fail-hard behavior).
+  // Seuil personnel (réglage athlète, /settings — "a ride moves indoors
+  // when rain or wind passes your own limit", intégration du texte d'un
+  // ami décrivant un coach concurrent) — SEVERE_WIND_THRESHOLD_KMH reste le
+  // défaut quand l'athlète n'a jamais réglé sa propre valeur.
+  const windLimitKmh = parsedInput.windLimitKmh ?? SEVERE_WIND_THRESHOLD_KMH;
   let windIsSignificant = false;
   let weatherIsSevere = false;
   let predictedWeather: DailyWorkoutRecommendationOutput['predictedWeather'] = null;
@@ -234,7 +243,7 @@ export async function dailyWorkoutRecommendation(input: DailyWorkoutRecommendati
     const forecast = await fetchWeatherForecast(parsedInput.ride.location, parsedInput.ride.departureDateTime);
     if (!forecast.error) {
       windIsSignificant = forecast.windSpeedKmh >= WIND_ADVICE_THRESHOLD_KMH;
-      weatherIsSevere = isSevereWeather(forecast);
+      weatherIsSevere = isSevereWeather(forecast, windLimitKmh);
       const windDirectionCompass = degreesToCompass(forecast.windDirectionDeg);
       predictedWeather = {
         temperatureCelsius: forecast.temperatureCelsius,
@@ -247,7 +256,7 @@ export async function dailyWorkoutRecommendation(input: DailyWorkoutRecommendati
         `Température : ${forecast.temperatureCelsius}°C`,
         `Vent : ${forecast.windSpeedKmh} km/h, venant du ${windDirectionCompass}`,
         `Conditions : ${forecast.conditions}`,
-        weatherIsSevere ? `ALERTE : ces conditions sont jugées trop dégradées pour rouler dehors (seuil vent ${SEVERE_WIND_THRESHOLD_KMH}+ km/h et/ou pluie/neige forte/orage).` : '',
+        weatherIsSevere ? `ALERTE : ces conditions sont jugées trop dégradées pour rouler dehors (seuil vent personnel ${windLimitKmh}+ km/h et/ou pluie/neige forte/orage).` : '',
       ].filter(Boolean).join('\n'));
     }
   }
@@ -314,7 +323,8 @@ Règles impératives :
 - ${SESSION_TARGET_VOCABULARY_GUIDANCE}
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
 - ${ON_BIKE_FUELING_GUIDANCE}
-${buildRideGuidance({ forceIndoor, weatherIsSevere, windIsSignificant })}
+- ${RECOVERY_NOTES_GUIDANCE}
+${buildRideGuidance({ forceIndoor, weatherIsSevere, windIsSignificant, windLimitKmh })}
 
 ${STRUCTURED_WORKOUT_SYNTAX}
 

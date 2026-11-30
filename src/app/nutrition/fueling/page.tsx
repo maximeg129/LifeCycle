@@ -192,6 +192,15 @@ export default function FuelingDetailPage() {
                 C&apos;est une estimation pour la journée entière, pas proratisée à l&apos;heure actuelle (contrairement
                 à "Sport", qui ne reflète que les activités déjà enregistrées).
               </p>
+              <p className="text-xs text-muted-foreground leading-relaxed mt-2">
+                ⚠️ Composition des études non vérifiée depuis ce projet — la littérature historique en
+                physiologie du sport (dont les équations de métabolisme de base comparées pour ce projet,
+                R32/R33) sur-représente souvent les sujets masculins. L&apos;accès direct aux papiers originaux
+                étant bloqué depuis ce sandbox (voir CLAUDE.md), la répartition hommes/femmes exacte de ces
+                études n&apos;a pas pu être confirmée — un résultat moins précis pour une athlète femme reste
+                possible. À nuancer avec un retour personnel (poids, énergie réelle) plutôt qu&apos;à suivre
+                aveuglément.
+              </p>
             </div>
             <div>
               <div className="text-sm font-medium mb-1">Mangé</div>

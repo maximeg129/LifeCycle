@@ -8,6 +8,14 @@
 // default (evidence/rules.ts) fait de Ten-Haaf l'équation par défaut de ce
 // projet — PAS Mifflin-St Jeor.
 //
+// ⚠️ Composition par sexe des cohortes R32/R33 non vérifiée depuis ce
+// projet (accès réseau direct aux papiers bloqué, voir plus haut) — la
+// littérature historique en physiologie du sport sur-représente souvent
+// les sujets masculins (point relevé dans un retour utilisateur citant un
+// coach concurrent, voir CLAUDE.md), donc une imprécision plus marquée pour
+// une athlète femme reste possible sans qu'on puisse la quantifier ici.
+// Caveat affiché à l'athlète dans /nutrition/fueling (page détail).
+//
 // ⚠️ Écart actif avec l'existant, à noter : `computeBMR()`
 // (src/components/nutrition/fueling-types.ts, tuile Fueling vs Workload)
 // utilise aujourd'hui Mifflin-St Jeor — une équation que R32 ne teste même
