@@ -4940,6 +4940,105 @@ sandbox ; comme pour tout correctif de prompt précédent, le comportement réel
 par l'utilisateur au premier usage réel. Les 6 points différés restent ouverts pour une future
 discussion explicite plutôt que construits à l'aveugle.
 
+## Gestion du plan — objectifs multi-saison (chantier en 4 phases)
+
+Retour utilisateur : "l'utilisateur doit pouvoir modifier le plan a tout moment, de plus le plan
+peux avoir plusieurs objectif... camp d'entrainement en renseignant les date, la longeur et le
+denivelé et pourquoi pas un lien vers le site, pareil pour une course, une cyclosportive... un
+objectif peut etre l'amelioration d'un qualité tel que Vo2 max, grimpeur, sprinter... l'utilisateur
+peux toujours donner un lien vers un site externe et l'IA de l'app irias se renseigner... l'objectif
+est de pouvoir... plannifier sa saison complete... A chaque changement, par une validation,
+l'utilisateur demande une nouvelle generation du plan... envois (pour l'instant un email) a
+l'utilisateur lorsque le nouveau plan est dispo."
+
+**Audit avant code** — confirmé par lecture directe : `CoachGoal` était plat
+(`eventName`/`eventDate`/`targetOutcome`/`priority`, aucun champ structuré distance/dénivelé/lien/
+type) et `trainingPlanGeneration` construit un plan vers EXACTEMENT un seul objectif
+(`TrainingPlan.eventDate` est une date unique en tête du doc, dont dépendent `computePlanProgress`,
+la barre de phases, le header "Jj avant l'objectif"). "Plusieurs objectifs" + "planifier sa saison
+complète" n'est donc pas une extension mineure — un vrai redesign du modèle de données ET de la
+périodisation du générateur. Deux décisions bloquantes posées à l'utilisateur avant tout code
+(`AskUserQuestion`) : (1) fournisseur d'email (aucune infra email dans l'app aujourd'hui, hors
+Firebase Auth lui-même) — **Resend retenu** ; (2) ambition de la refonte — **saison complète,
+objectifs multiples** retenue (plutôt qu'un objectif principal unique enrichi, l'option plus petite
+proposée en alternative). Chantier scindé en 4 phases, une PR par phase — même discipline que tous
+les autres chantiers multi-pièces de ce fichier.
+
+### Phase A — Modèle de données `CoachGoal` + CRUD (livrée)
+
+**`CoachGoal`** (`coach-memory-types.ts`) étendu avec un vrai système de type, tous les nouveaux
+champs optionnels pour rester rétrocompatible avec tout objectif créé avant ce chantier :
+- **`kind?: GoalKind`** (`'race' | 'cyclosportive' | 'camp' | 'quality'`) — absent = `'race'`
+  (`resolvedGoalKind()`), jamais un objectif de qualité par défaut.
+- **`eventDate?`** (race/cyclosportive : la date ; camp : la date de DÉBUT) + **`endDate?`** (camp
+  uniquement, date de fin) — **`eventDate` devient optionnel** : un objectif de qualité n'a
+  structurellement pas de date (un focus continu, pas une échéance) — `goalAnchorDate()` renvoie
+  `null` pour ce cas, jamais une date inventée pour en faire un pseudo-événement.
+- **`distanceKm?`/`elevationM?`** — race/cyclosportive/camp uniquement, jamais une estimation si
+  l'athlète ne les connaît pas.
+- **`externalUrl?`** — lien vers le site de l'événement/du camp, pour la recherche IA (Phase B).
+- **`researchSummary?`/`researchedAt?`** — champs réservés à la Phase B (pas encore écrits par
+  aucun code dans cette phase), affichés/lus dès maintenant partout où un objectif est rendu, pour
+  ne pas avoir à retoucher ces call sites une deuxième fois à la Phase B.
+- **`qualityFocus?: QualityFocus`** (`'vo2max' | 'climbing' | 'sprint' | 'endurance' | 'threshold'`)
+  — quality uniquement.
+
+**Nouveaux helpers purs/testés** : `resolvedGoalKind()`, `isQualityGoal()`, `goalAnchorDate()`
+(date d'ancrage pour le tri/la périodisation, `null` pour un objectif de qualité),
+`sortGoalsForDisplay()` (objectifs datés du plus proche au plus lointain, objectifs de qualité à la
+fin). `upcomingGoals()` (déjà existante, consommée par `plan-tab.tsx` pour le sélecteur "Nouveau
+plan") réécrite sur `goalAnchorDate()` plutôt que sur `eventDate` brut — un objectif de qualité n'y
+apparaît jamais ("upcoming" n'a pas de sens pour un focus continu), comportement inchangé pour tout
+objectif daté existant.
+
+**`coach-goal-form-fields.tsx`** (nouveau, partagé par ajout/édition — même raison que
+`recipe-form-fields.tsx`) — un sélecteur de type en tête, puis des champs conditionnels : date
+unique pour course/cyclosportive, début+fin pour un camp, sélecteur de qualité (sans date) pour un
+objectif de qualité ; distance/dénivelé/lien affichés pour les trois types datés uniquement.
+`buildGoalFormData()`/`buildGoalUpdatePatch()` (purs) construisent le patch Firestore — jamais une
+clé `undefined` (Firestore la refuse) ; `buildGoalUpdatePatch()` efface explicitement
+(`deleteField()`) tout champ qui ne s'applique plus au kind choisi (ex. éditer un camp en objectif
+de qualité efface `endDate`/`distanceKm`/`elevationM`/`externalUrl` — jamais laissés orphelins,
+incohérents avec le nouveau kind) ; `researchSummary`/`researchedAt` sont effacés avec `externalUrl`
+puisqu'un résumé de recherche n'a plus de sens sans le lien dont il vient.
+
+**`EditCoachGoalDialog`** (nouveau) — retour utilisateur explicite : "l'utilisateur doit pouvoir
+modifier... à tout moment". Jusqu'ici un objectif ne pouvait être QUE créé ou supprimé, jamais
+corrigé (il n'y avait presque rien à éditer avant ces nouveaux champs). `GoalsPanel`
+(`coach-memory-tab.tsx`) affiche désormais un badge de type, les dates selon le kind (plage pour un
+camp, libellé de qualité sans date pour un objectif de qualité), distance/dénivelé si renseignés, un
+lien "Voir le site" si présent, et un bouton Modifier à côté de la suppression existante — triés via
+`sortGoalsForDisplay()` plutôt que le tri brut sur `eventDate` d'avant (qui aurait crashé sur un
+objectif de qualité sans date).
+
+**Portée volontairement limitée, consciemment différée** :
+- **`trainingPlanGeneration`/`use-training-plan.ts`'s `generate()` restent sur le modèle
+  mono-objectif actuel** — toujours UN objectif daté choisi dans le formulaire "Nouveau plan"
+  pilote le plan (fix défensif appliqué pour la nouvelle optionalité d'`eventDate`, aucun changement
+  de comportement). La vraie périodisation multi-objectifs ("planifier sa saison complète") est la
+  **Phase C**, pas construite ici — ajouter les champs/l'UI d'abord, refondre le générateur ensuite,
+  plutôt que les deux en même temps dans un seul changement invérifiable.
+- **Les outils Stella (`update_goal`/`add_goal`, `coach-chat-flow.ts`) ne gèrent pas encore
+  kind/distance/dénivelé/lien/qualité** — seul `eventDate` est passé en optionnel (fix de
+  compilation, Stella continue de citer "objectif de qualité, pas de date" plutôt que de planter
+  sur un objectif sans date déjà en mémoire) ; étendre les deux outils pour que Stella puisse créer
+  un camp ou un objectif de qualité en conversation reste à faire, pas glissé dans cette phase.
+- **`buildCoachContext()`** (`coach-context.ts`) lit déjà les nouveaux champs (kind/dates/distance/
+  dénivelé/`researchSummary`) pour que tous les flows coach (Proposition du jour, Plan, Stella,
+  analyse de récupération/de sortie) voient ces objectifs enrichis dès cette phase — un objectif de
+  qualité est listé séparément ("objectif de qualité continu, pas de date"), jamais avec un "dans N
+  jours" inventé.
+- **Phase B (recherche IA du lien) / Phase C (générateur saison multi-objectifs) / Phase D
+  (modification à tout moment + régénération explicite + email Resend)** restent à construire,
+  chacune sa propre PR.
+
+Tests (`coach-memory-types.test.ts`, nouveau — 17 tests pour `resolvedGoalKind`/`isQualityGoal`/
+`goalAnchorDate`/`upcomingGoals`/`sortGoalsForDisplay`/`countActiveInjuries`/`hasLifestyleContent`)
+— 1018/1018 au total, tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico`
+documentée partout ailleurs dans ce fichier) — le nouveau sélecteur de type/les champs conditionnels
+des dialogues Ajouter/Modifier un objectif sont invérifiables visuellement dans ce sandbox ; à
+confirmer par l'utilisateur au premier usage réel.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

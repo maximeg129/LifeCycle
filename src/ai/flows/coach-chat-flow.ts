@@ -81,7 +81,14 @@ const CoachChatInputSchema = z.object({
   availableGoals: z.array(z.object({
     id: z.string(),
     eventName: z.string(),
-    eventDate: z.string(),
+    // Optionnel : un objectif de "qualité" (VO2max/grimpeur/sprinteur,
+    // voir coach-memory-types.ts, chantier "Gestion du plan — objectifs
+    // multi-saison") n'a pas de date — Stella ne gère encore que les
+    // objectifs datés via ses outils (update_goal/add_goal, voir
+    // CLAUDE.md "Phase A" pour la portée volontairement limitée) ; ce
+    // champ reste optionnel pour ne jamais planter sur un objectif de
+    // qualité déjà en mémoire.
+    eventDate: z.string().optional(),
     targetOutcome: z.string(),
     priority: z.number(),
   })).optional().describe('The athlete\'s current goals with their Firestore ids, so update_goal can target the right one.'),
@@ -235,7 +242,7 @@ export async function coachChat(input: CoachChatInput): Promise<FlowResult<Coach
   }
   if (parsedInput.availableGoals) {
     contextLines.push(parsedInput.availableGoals.length > 0
-      ? `OBJECTIFS DISPONIBLES (id à utiliser tel quel avec update_goal) :\n${parsedInput.availableGoals.map((g) => `- [${g.id}] ${g.eventName} (${g.eventDate}, priorité ${g.priority}) : ${g.targetOutcome}`).join('\n')}`
+      ? `OBJECTIFS DISPONIBLES (id à utiliser tel quel avec update_goal) :\n${parsedInput.availableGoals.map((g) => `- [${g.id}] ${g.eventName} (${g.eventDate ?? 'objectif de qualité, pas de date'}, priorité ${g.priority}) : ${g.targetOutcome}`).join('\n')}`
       : 'OBJECTIFS DISPONIBLES : aucun.');
   }
   if (parsedInput.availableInjuries) {
