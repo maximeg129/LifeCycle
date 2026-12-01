@@ -22,7 +22,8 @@
 
 import { differenceInCalendarDays } from 'date-fns'
 import type { GovernorStatus } from './load-types'
-import type { InjuryStatus } from './coach-memory-types'
+import type { InjuryStatus, GoalKind, QualityFocus } from './coach-memory-types'
+import { resolvedGoalKind, goalAnchorDate, QUALITY_FOCUS_LABELS } from './coach-memory-types'
 import type { KJTrendDirection } from '@/domain/cycling/metrics/kj'
 
 export interface CoachContextInjury {
@@ -35,8 +36,17 @@ export interface CoachContextInjury {
 }
 
 export interface CoachContextGoal {
+  /** Absent = 'race' — même repli que resolvedGoalKind() (coach-memory-types.ts), pour un objectif créé avant le chantier "Gestion du plan — objectifs multi-saison". */
+  kind?: GoalKind
   eventName: string
-  eventDate: string
+  /** Absent pour un objectif de qualité (voir goalAnchorDate, coach-memory-types.ts) — jamais une date inventée. */
+  eventDate?: string
+  /** camp uniquement. */
+  endDate?: string
+  distanceKm?: number
+  elevationM?: number
+  researchSummary?: string
+  qualityFocus?: QualityFocus
   targetOutcome: string
   priority: number
 }
@@ -194,16 +204,34 @@ export function buildCoachContext(input: CoachContextInput): string {
     if (input.lifestyle.notes) lines.push(`- Notes : ${input.lifestyle.notes}`)
   }
 
+  // Retour utilisateur : "le plan peux avoir plusieurs objectif... camp
+  // d'entrainement... course/cyclosportive... amelioration d'une qualité
+  // tel que VO2 max, grimpeur, sprinter" — chantier "Gestion du plan —
+  // objectifs multi-saison", Phase A. Un objectif de qualité n'a pas de
+  // date (goalAnchorDate renvoie null, coach-memory-types.ts) : rendu
+  // séparément, jamais avec un "dans N jours" inventé.
   lines.push('', 'OBJECTIFS :')
   if (input.goals.length === 0) {
     lines.push('- Aucun objectif enregistré.')
   } else {
     const today = new Date(`${input.today}T00:00:00`)
-    const sorted = [...input.goals].sort((a, b) => a.eventDate.localeCompare(b.eventDate))
+    const dated = input.goals.filter((g) => goalAnchorDate(g) != null)
+    const quality = input.goals.filter((g) => goalAnchorDate(g) == null)
+    const sorted = [...dated].sort((a, b) => (goalAnchorDate(a) as string).localeCompare(goalAnchorDate(b) as string))
     for (const g of sorted) {
-      const daysUntil = differenceInCalendarDays(new Date(`${g.eventDate}T00:00:00`), today)
+      const anchor = goalAnchorDate(g) as string
+      const daysUntil = differenceInCalendarDays(new Date(`${anchor}T00:00:00`), today)
       const distance = daysUntil < 0 ? `il y a ${-daysUntil} jours` : daysUntil === 0 ? "aujourd'hui" : `dans ${daysUntil} jours`
-      lines.push(`- ${g.eventName} (${g.eventDate}, priorité ${g.priority}, ${distance}) : ${g.targetOutcome}`)
+      const kindLabel = resolvedGoalKind(g) === 'camp' && g.endDate ? ` → ${g.endDate}` : ''
+      const course = g.distanceKm != null || g.elevationM != null
+        ? ` [${g.distanceKm != null ? `${g.distanceKm} km` : ''}${g.distanceKm != null && g.elevationM != null ? ', ' : ''}${g.elevationM != null ? `${g.elevationM} m D+` : ''}]`
+        : ''
+      const research = g.researchSummary ? ` — recherche IA sur le site : ${g.researchSummary}` : ''
+      lines.push(`- ${g.eventName} (${anchor}${kindLabel}, priorité ${g.priority}, ${distance})${course} : ${g.targetOutcome}${research}`)
+    }
+    for (const g of quality) {
+      const focusLabel = g.qualityFocus ? QUALITY_FOCUS_LABELS[g.qualityFocus] : 'qualité non précisée'
+      lines.push(`- ${g.eventName} (objectif de qualité continu, pas de date — ${focusLabel}, priorité ${g.priority}) : ${g.targetOutcome}`)
     }
   }
 

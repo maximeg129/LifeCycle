@@ -12,12 +12,19 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Trash2, CheckCircle2, Loader2, BrainCircuit } from 'lucide-react'
+import { Trash2, Pencil, CheckCircle2, Loader2, BrainCircuit, Link as LinkIcon, Mountain, Ruler } from 'lucide-react'
+import { format } from 'date-fns'
+import { fr } from 'date-fns/locale'
 import { useCoachMemory } from './use-coach-memory'
 import { useKJBudget } from './use-kj-budget'
 import { AddInjuryDialog } from './add-injury-dialog'
 import { AddCoachGoalDialog } from './add-coach-goal-dialog'
-import { INJURY_STATUS_LABELS, GOAL_PRIORITY_LABELS, countActiveInjuries, type CoachLifestyle } from './coach-memory-types'
+import { EditCoachGoalDialog } from './edit-coach-goal-dialog'
+import {
+  INJURY_STATUS_LABELS, GOAL_PRIORITY_LABELS, GOAL_KIND_LABELS, QUALITY_FOCUS_LABELS,
+  countActiveInjuries, resolvedGoalKind, isQualityGoal, sortGoalsForDisplay,
+  type CoachLifestyle, type CoachGoal,
+} from './coach-memory-types'
 import type { GovernorStatus } from './load-types'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useAthlete } from '@/hooks/use-intervals'
@@ -203,10 +210,20 @@ function LifestylePanel({ lifestyle, isLoading }: { lifestyle: CoachLifestyle | 
 
 // ── Objectifs ────────────────────────────────────────────────────────────
 
+/** Date(s)/qualité affichée sous le nom de l'objectif — selon son kind, voir coach-memory-types.ts. */
+function formatGoalDates(g: CoachGoal): string {
+  const kind = resolvedGoalKind(g)
+  const fmt = (d: string) => format(new Date(`${d}T00:00:00`), 'dd MMM yyyy', { locale: fr })
+  if (kind === 'quality') return QUALITY_FOCUS_LABELS[g.qualityFocus ?? 'vo2max']
+  if (kind === 'camp' && g.eventDate && g.endDate) return `${fmt(g.eventDate)} → ${fmt(g.endDate)}`
+  return g.eventDate ? fmt(g.eventDate) : ''
+}
+
 function GoalsPanel() {
   const { user } = useUser()
   const db = useFirestore()
   const memory = useCoachMemory()
+  const [editingGoal, setEditingGoal] = useState<(CoachGoal & { id: string }) | null>(null)
 
   const remove = async (id: string) => {
     if (!user || !db) return
@@ -230,23 +247,43 @@ function GoalsPanel() {
         ) : memory.goals.length === 0 ? (
           <EmptyState size="compact" title="Aucun objectif enregistré." className="py-4" />
         ) : (
-          [...memory.goals].sort((a, b) => a.eventDate.localeCompare(b.eventDate)).map((g) => (
+          sortGoalsForDisplay(memory.goals).map((g) => (
             <div key={g.id} className="p-4 rounded-lg border border-border bg-background/40 flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-medium">{g.eventName}</span>
-                  <Badge variant="secondary" className="text-xs">{GOAL_PRIORITY_LABELS[g.priority] ?? g.priority}</Badge>
+                  <Badge variant="outline" className="text-xs">{GOAL_KIND_LABELS[resolvedGoalKind(g)]}</Badge>
+                  {!isQualityGoal(g) && <Badge variant="secondary" className="text-xs">{GOAL_PRIORITY_LABELS[g.priority] ?? g.priority}</Badge>}
                 </div>
-                <p className="text-xs text-muted-foreground">{g.eventDate}</p>
+                <p className="text-xs text-muted-foreground">{formatGoalDates(g)}</p>
+                {(g.distanceKm != null || g.elevationM != null) && (
+                  <p className="text-xs text-muted-foreground flex items-center gap-3 mt-0.5">
+                    {g.distanceKm != null && <span className="flex items-center gap-1"><Ruler className="w-3 h-3" />{g.distanceKm} km</span>}
+                    {g.elevationM != null && <span className="flex items-center gap-1"><Mountain className="w-3 h-3" />{g.elevationM} m D+</span>}
+                  </p>
+                )}
                 {g.targetOutcome && <p className="text-sm mt-1">{g.targetOutcome}</p>}
+                {g.externalUrl && (
+                  <a href={g.externalUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary flex items-center gap-1 mt-1 hover:underline">
+                    <LinkIcon className="w-3 h-3" /> Voir le site
+                  </a>
+                )}
               </div>
-              <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive shrink-0" onClick={() => remove(g.id)}>
-                <Trash2 className="w-4 h-4" />
-              </Button>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditingGoal(g)}>
+                  <Pencil className="w-4 h-4" />
+                </Button>
+                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => remove(g.id)}>
+                  <Trash2 className="w-4 h-4" />
+                </Button>
+              </div>
             </div>
           ))
         )}
       </CardContent>
+      {editingGoal && (
+        <EditCoachGoalDialog goal={editingGoal} open={!!editingGoal} onOpenChange={(open) => !open && setEditingGoal(null)} />
+      )}
     </Card>
   )
 }

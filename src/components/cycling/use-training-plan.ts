@@ -178,7 +178,17 @@ export function useTrainingPlan() {
     if (!user || !db) return false
     const today = format(new Date(), 'yyyy-MM-dd')
     const weeklyAvailableMinutes = clampWeeklyMinutes(rawWeeklyMinutes)
-    const weekCount = clampPlanWeeks(weeksUntilEvent(today, goal.eventDate))
+    // eventDate est maintenant optionnel sur CoachGoal (un objectif de
+    // qualité n'en a pas, voir coach-memory-types.ts) — mais ce formulaire
+    // "Nouveau plan" ne propose encore que des objectifs DATÉS
+    // (upcomingGoals() les filtre déjà en amont, plan-tab.tsx), donc
+    // toujours défini en pratique ; repli défensif sur `today` plutôt
+    // qu'un crash si jamais ça changeait. Choisir ENTRE plusieurs objectifs
+    // pour construire un vrai plan de saison est le chantier "Phase C", pas
+    // encore construit — un seul objectif daté continue de piloter le plan
+    // ici.
+    const eventDate = goal.eventDate ?? today
+    const weekCount = clampPlanWeeks(weeksUntilEvent(today, eventDate))
 
     setIsGenerating(true)
     try {
@@ -197,7 +207,7 @@ export function useTrainingPlan() {
 
       const result = await trainingPlanGeneration({
         today,
-        goal: { eventName: goal.eventName, eventDate: goal.eventDate, targetOutcome: goal.targetOutcome, priority: goal.priority },
+        goal: { eventName: goal.eventName, eventDate, targetOutcome: goal.targetOutcome, priority: goal.priority },
         weekCount,
         weeklyAvailableMinutes,
         includeStrengthTraining: strength?.include,
@@ -233,9 +243,9 @@ export function useTrainingPlan() {
         name: output.planName,
         status: 'active',
         startDate: weeks[0]?.startDate ?? today,
-        endDate: weeks[weeks.length - 1]?.endDate ?? goal.eventDate,
+        endDate: weeks[weeks.length - 1]?.endDate ?? eventDate,
         eventName: goal.eventName,
-        eventDate: goal.eventDate,
+        eventDate,
         targetOutcome: goal.targetOutcome,
         weeklyAvailableMinutes,
         weeks,
