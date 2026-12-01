@@ -5039,6 +5039,68 @@ documentée partout ailleurs dans ce fichier) — le nouveau sélecteur de type/
 des dialogues Ajouter/Modifier un objectif sont invérifiables visuellement dans ce sandbox ; à
 confirmer par l'utilisateur au premier usage réel.
 
+### Phase B — Recherche IA du lien d'un objectif (livrée)
+
+Retour utilisateur (chantier "Gestion du plan — objectifs multi-saison", voir Phase A ci-dessus) :
+"l'utilisateur peux toujours donner un lien vers un site externe et l'IA de l'app irias se
+renseigner sur la course etc pour aider a definir le plan d'entraînement." Phase A avait déjà posé
+`externalUrl`/`researchSummary`/`researchedAt` sur `CoachGoal` et le rendu dans `buildCoachContext()`
+— cette phase construit le mécanisme de recherche lui-même : un fetch RÉEL de la page (jamais un
+contenu halluciné), résumé par Claude, jamais une distance/un dénivelé inventé pour ce qui ne figure
+pas explicitement sur la page.
+
+**`src/ai/page-text.ts`** (nouveau, fichier plain — pas `'use server'`, pas de schéma Zod, voir "Un
+fichier 'use server' ne peut exporter QUE des fonctions async" plus bas) — `fetchPageText(url)` fait
+le fetch réel (User-Agent dédié, timeout 10s, `AbortSignal.timeout`) et ne lève jamais : dégrade vers
+`{text: '', error}` sur lien invalide, protocole non http(s), réponse non-2xx, content-type non
+textuel, ou contenu vide une fois extrait. `stripHtmlToText()` (pur, testé) retire
+`<script>`/`<style>` (contenu inclus) et les commentaires HTML, puis toutes les balises restantes,
+décode les entités courantes, compresse les espaces — pas une tentative de rendu fidèle, juste assez
+de texte lisible pour un LLM. `truncateForPrompt()` (pur, testé) coupe à 6000 caractères par défaut,
+en reculant jusqu'au dernier espace pour éviter de trancher un mot au milieu.
+
+**`src/ai/flows/research-goal-link-flow.ts`** (nouveau, `'use server'`) — `researchGoalLink({url,
+eventName})` appelle `fetchPageText()` d'abord (échoue proprement, `FlowResult` en erreur, si la
+page n'est pas lisible) puis `generateJson()` avec le texte extrait. **Jamais `invokeCoachJson`** :
+ce flow ne prend aucune décision d'entraînement, il résume une page — même famille que
+`cyclingOutfitRecommendation`/`identifyPlant`, pas les 6-7 flows "coach". Output
+`{summary, distanceKm: number|null, elevationM: number|null}` — règle de prompt explicite : "Ne cite
+QUE ce qui est explicitement écrit sur la page... dis 'non précisé sur le site' ... jamais une
+valeur inventée", exactement la discipline déjà appliquée à `fetchWeatherForecast`/
+`TEN_HAAF_COEFFICIENTS` ailleurs dans ce fichier. Le texte de la page peut être tronqué, multilingue,
+ou contenir du bruit de navigation/publicité — le prompt instruit explicitement le modèle à l'ignorer
+plutôt que d'halluciner une distance "plausible" pour un nom d'événement qu'il reconnaîtrait.
+
+**`use-research-goal-link.ts`** (nouveau hook, `coach-memory-tab.tsx`) — `research(goal)` appelle le
+flow puis écrit `researchSummary`/`researchedAt` sur `coachGoals/{id}`. **"Manual wins"** — même
+discipline que `mergeDailyWellness()` : `distanceKm`/`elevationM` ne sont back-fillés par le résultat
+de la recherche QUE si l'athlète ne les a pas déjà saisis lui-même (`goal.distanceKm == null &&
+result.data.distanceKm != null`) — une valeur manuelle n'est jamais silencieusement écrasée par une
+extraction automatique, qui peut se tromper sur une page ambiguë. Patch typé `Record<string, any>`
+(pas `unknown`) pour `updateDoc()` — même piège TypeScript déjà rencontré et documenté en Phase A
+pour `buildGoalUpdatePatch()` (Firestore's `UpdateData<T>` refuse `unknown`).
+
+**UI** (`coach-memory-tab.tsx`, `GoalsPanel`) — un bouton "Analyser le lien" (`Sparkles`, devient
+"Ré-analyser le lien" une fois un résumé déjà présent) apparaît à côté de "Voir le site", visible
+uniquement quand `externalUrl` est renseigné — pas de recherche possible sans lien, cohérent avec la
+Phase A (le champ n'existe que pour les objectifs datés). Le résumé, une fois obtenu, s'affiche dans
+un encart teinté sous l'objectif avec sa date de recherche (`researchedAt`) — jamais caché derrière
+un second clic, pour que le coach IA et l'athlète lisent la même information.
+
+**Aucun lien automatiquement dispatché vers le générateur de plan dans cette phase** — comme en
+Phase A, `trainingPlanGeneration` continue de lire `researchSummary` uniquement via
+`buildCoachContext()` (déjà câblé en Phase A). La vraie périodisation multi-objectifs qui exploitera
+pleinement cette recherche (adapter les semaines de build/peak au terrain/dénivelé décrit) reste la
+Phase C.
+
+Tests (`page-text.test.ts`, nouveau — 10 tests pour `stripHtmlToText`/`truncateForPrompt`) —
+1028/1028 au total, tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico`
+documentée partout ailleurs dans ce fichier) — le bouton d'analyse et l'encart de résumé sont
+invérifiables visuellement dans ce sandbox ; le comportement réel du flow (qualité du résumé,
+fidélité aux règles "jamais inventé" sur une vraie page) est également invérifiable sans accès
+réseau à un site externe depuis ce sandbox et sans `ANTHROPIC_API_KEY` — à confirmer par
+l'utilisateur au premier usage réel.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
