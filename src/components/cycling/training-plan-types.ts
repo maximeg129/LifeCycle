@@ -13,6 +13,7 @@ import { mondayOf } from './load-types'
 import type { PlanWeekSession } from '@/ai/flows/plan-week-sessions-flow'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import type { StrengthSessionValidationSummary } from '@/domain/cycling/validation/strengthSessionValidator'
+import { resolvedGoalKind, type CoachGoal, type GoalKind, type QualityFocus } from './coach-memory-types'
 
 export type PlanPhase = 'base' | 'build' | 'peak' | 'taper' | 'recovery'
 
@@ -1158,6 +1159,100 @@ export function flagFtpTestWeek(weeks: PlanWeek[]): PlanWeek[] {
       notes: w.notes ? `${w.notes} ${FTP_TEST_RECOMMENDATION_NOTE}` : FTP_TEST_RECOMMENDATION_NOTE,
     }
   })
+}
+
+// ── Objectifs multi-saison — chantier "Gestion du plan — objectifs
+// multi-saison", Phase C ────────────────────────────────────────────────
+//
+// Retour utilisateur : "l'objectif est de pouvoir... plannifier sa saison
+// complete et du coup a l'IA de developper au mieux ce plan
+// d'entrainement." Phase A avait déjà donné à CoachGoal un système de type
+// (race/cyclosportive/camp/quality, voir coach-memory-types.ts) et Phase B
+// la recherche IA du lien — cette phase est celle qui fait réellement
+// périodiser trainingPlanGeneration autour de PLUSIEURS objectifs datés à
+// la fois (affûtage avant chacun, reconstruction entre deux), les objectifs
+// de qualité (sans date) ne faisant que teinter le "focus" en continu.
+
+/**
+ * Trace des objectifs retenus pour CE plan, capturée une seule fois à la
+ * génération (même discipline que `originalWeeks`, use-training-plan.ts —
+ * une trace figée, jamais retouchée par une recalibration) : si l'athlète
+ * modifie/supprime un objectif après coup, ce plan continue de raconter
+ * fidèlement pour quoi il avait été construit. Champs optionnels omis
+ * (jamais `undefined`, que Firestore refuse) via buildGoalSnapshots().
+ */
+export interface PlanGoalSnapshot {
+  id: string
+  kind: GoalKind
+  eventName: string
+  eventDate?: string
+  endDate?: string
+  distanceKm?: number
+  elevationM?: number
+  qualityFocus?: QualityFocus
+  targetOutcome: string
+  priority: number
+}
+
+/** Construit la trace à committer sur TrainingPlanDoc.goals — jamais une clé `undefined`, voir PlanGoalSnapshot. */
+export function buildGoalSnapshots(goals: (CoachGoal & { id: string })[]): PlanGoalSnapshot[] {
+  return goals.map((g) => {
+    const snapshot: PlanGoalSnapshot = {
+      id: g.id,
+      kind: resolvedGoalKind(g),
+      eventName: g.eventName,
+      targetOutcome: g.targetOutcome,
+      priority: g.priority,
+    }
+    if (g.eventDate != null) snapshot.eventDate = g.eventDate
+    if (g.endDate != null) snapshot.endDate = g.endDate
+    if (g.distanceKm != null) snapshot.distanceKm = g.distanceKm
+    if (g.elevationM != null) snapshot.elevationM = g.elevationM
+    if (g.qualityFocus != null) snapshot.qualityFocus = g.qualityFocus
+    return snapshot
+  })
+}
+
+export interface PlanGoalForTapering {
+  eventName: string
+  /** goalAnchorDate() du goal — jamais null ici, seuls les objectifs DATÉS sont vérifiés. */
+  anchorDate: string
+}
+
+/**
+ * Garde-fou déterministe POUR la périodisation multi-objectifs — même
+ * discipline que flagFtpTestWeek()/stripWeekdayMentions() : une instruction
+ * de prompt seule ("affûte avant CHAQUE objectif") reste une préférence que
+ * le modèle peut ignorer, jamais une garantie, donc un filet de sécurité
+ * déterministe EN PLUS. Pour chaque objectif daté dont l'échéance tombe
+ * dans la fenêtre du plan généré, vérifie que la semaine qui la contient OU
+ * celle juste avant est en phase 'taper'/'peak' — sinon, une chaîne
+ * d'avertissement honnête (jamais une correction automatique : retoucher la
+ * périodisation choisie par l'IA serait un second auteur qui contredit le
+ * premier, pas une correction d'un fait objectif comme une date). Un
+ * objectif dont l'échéance tombe APRÈS la dernière semaine du plan est
+ * silencieusement ignoré ici — hors de portée de CE plan, le prompt
+ * instruit déjà le modèle de simplement le mentionner dans warnings plutôt
+ * que d'y forcer un affûtage prématuré.
+ */
+export function checkGoalTapering(weeks: PlanWeek[], goals: PlanGoalForTapering[]): string[] {
+  if (weeks.length === 0) return []
+  const lastWeek = weeks[weeks.length - 1]
+  const warnings: string[] = []
+  for (const goal of goals) {
+    if (goal.anchorDate > lastWeek.endDate) continue
+    const weekIndex = weeks.findIndex((w) => goal.anchorDate >= w.startDate && goal.anchorDate <= w.endDate)
+    if (weekIndex === -1) continue // avant le début du plan — ne devrait pas arriver, upcomingGoals() filtre déjà
+    const week = weeks[weekIndex]
+    const prevWeek = weekIndex > 0 ? weeks[weekIndex - 1] : null
+    const isTaperish = (p: PlanPhase | undefined) => p === 'taper' || p === 'peak'
+    if (!isTaperish(week.phase) && !isTaperish(prevWeek?.phase)) {
+      warnings.push(
+        `${goal.eventName} tombe en semaine ${week.weekNumber} (phase "${PHASE_LABELS[week.phase]}") — vérifiez que l'affûtage prévu avant cet objectif est suffisant.`
+      )
+    }
+  }
+  return warnings
 }
 
 // ── Barre de phases (restructuration lifecycle-ui-reference.html, voir

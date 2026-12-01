@@ -19,16 +19,36 @@ import { type FlowResult } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { STRENGTH_TRAINING_GUIDANCE } from './strength-training-guidance';
+import { QUALITY_FOCUS_LABELS } from '@/components/cycling/coach-memory-types';
+
+/**
+ * UN objectif retenu pour ce plan — daté (course/cyclosportive/camp,
+ * eventDate présent) ou de qualité (focus continu, eventDate absent). Voir
+ * CLAUDE.md "Gestion du plan — objectifs multi-saison", Phase C : avant ce
+ * chantier, ce flow ne pilotait la périodisation qu'autour d'UN objectif
+ * daté unique — remplacé par un tableau pour que le plan puisse affûter
+ * avant CHAQUE objectif daté de la saison plutôt qu'un seul pic en fin de
+ * plan, les objectifs de qualité teintant le focus en continu.
+ */
+const PlanGoalInputSchema = z.object({
+  kind: z.enum(['race', 'cyclosportive', 'camp', 'quality']),
+  eventName: z.string(),
+  eventDate: z.string().optional().describe('yyyy-MM-dd — début pour un camp ; ABSENT uniquement pour un objectif "quality" (focus continu, sans échéance).'),
+  endDate: z.string().optional().describe('yyyy-MM-dd — fin, camp uniquement.'),
+  distanceKm: z.number().optional(),
+  elevationM: z.number().optional(),
+  qualityFocus: z.enum(['vo2max', 'climbing', 'sprint', 'endurance', 'threshold']).optional().describe('Uniquement pour kind="quality".'),
+  researchSummary: z.string().optional().describe("Résumé de la recherche IA du lien externe de cet objectif (voir Phase B), quand il existe — à citer si pertinent, jamais à compléter d'une donnée non mentionnée."),
+  targetOutcome: z.string(),
+  priority: z.number().describe('1 (prioritaire) à 3 (optionnel)'),
+});
 
 const TrainingPlanGenerationInputSchema = z.object({
   today: z.string().describe('yyyy-MM-dd'),
-  goal: z.object({
-    eventName: z.string(),
-    eventDate: z.string().describe('yyyy-MM-dd'),
-    targetOutcome: z.string(),
-    priority: z.number().describe('1 (prioritaire) to 3 (optionnel)'),
-  }),
-  weekCount: z.number().describe('Exact number of weeks to plan for — the output MUST contain exactly this many week entries, in order from today to the event.'),
+  goals: z.array(PlanGoalInputSchema).min(1).describe(
+    'TOUS les objectifs retenus pour ce plan — datés (triés du plus proche au plus lointain) ET de qualité (sans date). Le plan doit périodiser en tenant compte de CHACUN, pas seulement du premier de la liste.'
+  ),
+  weekCount: z.number().describe('Exact number of weeks to plan for — the output MUST contain exactly this many week entries, in order from today to the furthest dated goal (clamped to a sane maximum — see the caller).'),
   weeklyAvailableMinutes: z.number().describe('Typical minutes per week the athlete can train, at a normal (non-taper) week.'),
   includeStrengthTraining: z.boolean().optional().describe("Athlete explicitly requested strength/resistance sessions ('musculation') as a complement to the cycling plan — see STRENGTH_TRAINING_GUIDANCE. When false/absent, never add targetStrengthMinutes to any week."),
   strengthWeeklyMinutes: z.number().optional().describe('Typical strength-training minutes per week the athlete can dedicate, at a normal (non-taper) week — separate budget from weeklyAvailableMinutes (cycling), never eating into it. Only meaningful when includeStrengthTraining is true.'),
@@ -80,12 +100,37 @@ export async function trainingPlanGeneration(input: TrainingPlanGenerationInput)
   try {
   const parsedInput = TrainingPlanGenerationInputSchema.parse(input);
 
+  // Objectifs multi-saison (Phase C) — datés, triés du plus proche au plus
+  // lointain (défensif : le caller trie déjà, mais ce flow ne doit jamais
+  // dépendre d'un ordre qu'il ne contrôle pas) ; de qualité, séparément.
+  const datedGoals = [...parsedInput.goals.filter((g) => g.eventDate != null)].sort((a, b) => a.eventDate!.localeCompare(b.eventDate!));
+  const qualityGoals = parsedInput.goals.filter((g) => g.eventDate == null);
+
+  const describeDatedGoal = (g: (typeof datedGoals)[number], index: number): string => {
+    const range = g.kind === 'camp' && g.endDate ? ` → ${g.endDate}` : '';
+    const measures = [
+      g.distanceKm != null ? `${g.distanceKm} km` : null,
+      g.elevationM != null ? `${g.elevationM} m D+` : null,
+    ].filter((v): v is string => v != null);
+    const measuresText = measures.length > 0 ? ` [${measures.join(', ')}]` : '';
+    const research = g.researchSummary ? ` (recherche IA sur le site : ${g.researchSummary})` : '';
+    return `${index + 1}. ${g.eventName} le ${g.eventDate}${range} (priorité ${g.priority}/3)${measuresText} — ${g.targetOutcome}${research}`;
+  };
+  const describeQualityGoal = (g: (typeof qualityGoals)[number]): string =>
+    `- ${g.eventName} (${QUALITY_FOCUS_LABELS[g.qualityFocus ?? 'vo2max']}, priorité ${g.priority}/3) — ${g.targetOutcome}`;
+
   const sections: string[] = [
     `AUJOURD'HUI : ${parsedInput.today}`,
-    `OBJECTIF : ${parsedInput.goal.eventName} le ${parsedInput.goal.eventDate} (priorité ${parsedInput.goal.priority}/3) — ${parsedInput.goal.targetOutcome}`,
-    `DURÉE DU PLAN : ${parsedInput.weekCount} semaines, du ${parsedInput.today} jusqu'à l'objectif`,
+    [
+      'OBJECTIFS DATÉS DU PLAN (triés du plus proche au plus lointain) :',
+      ...datedGoals.map(describeDatedGoal),
+    ].join('\n'),
+    `DURÉE DU PLAN : ${parsedInput.weekCount} semaines, du ${parsedInput.today} jusqu'au ${datedGoals.at(-1)?.eventDate ?? '(fin de la période couverte)'}`,
     `VOLUME HEBDOMADAIRE DISPONIBLE (semaine normale) : ${parsedInput.weeklyAvailableMinutes} minutes`,
   ];
+  if (qualityGoals.length > 0) {
+    sections.push(['OBJECTIFS DE QUALITÉ DU PLAN (focus continu, sans échéance) :', ...qualityGoals.map(describeQualityGoal)].join('\n'));
+  }
 
   if (parsedInput.includeStrengthTraining) {
     sections.push(`MUSCULATION DEMANDÉE : INCLURE_MUSCULATION=true — volume hebdo disponible (semaine normale) : ${parsedInput.strengthWeeklyMinutes ?? 'n/a'} minutes, séparé du volume vélo ci-dessus.`);
@@ -109,12 +154,27 @@ export async function trainingPlanGeneration(input: TrainingPlanGenerationInput)
 construis un plan d'entraînement semaine par semaine, du niveau actuel de l'athlète jusqu'à son objectif.
 
 Principes de périodisation à respecter :
-- Structure classique : phase "base" (endurance, volume) → "build" (intensité croissante, spécificité) →
-  "peak" (pic de forme, séances les plus spécifiques/intenses) → "taper" (réduction du volume avant
-  l'objectif, la charge chute mais l'intensité reste). Une phase "recovery" (semaine allégée, ~50-60% du
-  volume normal) doit apparaître environ toutes les 3-4 semaines pour éviter le surentraînement.
-- Les 1 à 2 dernières semaines avant l'objectif sont TOUJOURS en phase "taper", avec un volume nettement
-  réduit (40-60% du volume normal).
+- Structure classique PAR CYCLE : phase "base" (endurance, volume) → "build" (intensité croissante,
+  spécificité) → "peak" (pic de forme, séances les plus spécifiques/intenses) → "taper" (réduction du
+  volume juste avant un objectif daté, la charge chute mais l'intensité reste). Une phase "recovery"
+  (semaine allégée, ~50-60% du volume normal) doit apparaître environ toutes les 3-4 semaines pour
+  éviter le surentraînement.
+- PLUSIEURS objectifs datés peuvent tomber dans la période couverte par ce plan (voir OBJECTIFS DATÉS
+  ci-dessus, déjà triés du plus proche au plus lointain) : prévois un "peak"/"taper" dans la semaine, ou
+  les 1-2 semaines, précédant CHAQUE objectif daté qui tombe dans ce plan — JAMAIS un seul pic en fin de
+  plan s'il y a plusieurs objectifs datés. Entre deux objectifs consécutifs, reprends une phase "build"/
+  "base" (reconstruction) avant d'enchaîner le taper suivant, plutôt que de rester en "taper"/"peak" en
+  continu entre les deux.
+- Un objectif dont la date tombe APRÈS la dernière semaine de ce plan (${parsedInput.weekCount} semaines)
+  n'a pas de taper à prévoir ICI — mentionne-le simplement dans "warnings" comme repère pour un futur
+  plan, ne force jamais un affûtage prématuré pour lui dans ce plan.
+- Si deux objectifs datés tombent la même semaine ou à quelques jours d'écart, traite-les comme UN seul
+  bloc (même affûtage) plutôt que deux pics distincts, et donne la priorité à l'intensité/au contenu du
+  plus prioritaire (le "priorité" le plus bas des deux).
+- Les objectifs DE QUALITÉ (sans échéance, voir OBJECTIFS DE QUALITÉ ci-dessus si présents) n'ont pas de
+  taper à prévoir — leur rôle est de teinter en CONTINU le "focus" des semaines "build"/"peak", même
+  quand l'objectif daté principal n'y correspond pas naturellement (ex. un objectif "grimpeur" doit se
+  refléter dans le focus même si l'objectif daté le plus proche est un contre-la-montre plat).
 - targetWeeklyMinutes ne doit jamais dépasser weeklyAvailableMinutes, sauf dans le sens de la réduction
   (semaines recovery/taper, volontairement plus basses).
 - Si le gouverneur de charge interne est dégradé (🔴) ou le TSB très négatif, commence le plan par une ou
@@ -129,12 +189,13 @@ Principes de périodisation à respecter :
   même hausse hebdomadaire qu'un athlète avec un CTL déjà élevé) — mentionne-le dans warnings si le volume
   demandé (weeklyAvailableMinutes) semble agressif compte tenu du niveau actuel.
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
-- Spécificité de l'objectif : si OBJECTIF mentionne des exigences concrètes (sprint, grimpe, rouler en
-  groupe/peloton, un format d'épreuve particulier...), au moins les semaines "build"/"peak" doivent
-  le refléter explicitement dans leur "focus" — jamais un vocabulaire générique de périodisation
-  ("augmenter le volume", "intensité croissante") qui pourrait convenir à n'importe quel objectif.
-  C'est ce "focus" que planWeekSessions lira ensuite pour composer les séances types de la semaine —
-  une spécificité jamais mentionnée ici ne se traduira jamais en contenu concret plus tard.
+- Spécificité des objectifs : si un objectif (daté ou de qualité) mentionne des exigences concrètes
+  (sprint, grimpe, rouler en groupe/peloton, un format d'épreuve particulier...), au moins les semaines
+  "build"/"peak" qui le préparent doivent le refléter explicitement dans leur "focus" — jamais un
+  vocabulaire générique de périodisation ("augmenter le volume", "intensité croissante") qui pourrait
+  convenir à n'importe quel objectif. C'est ce "focus" que planWeekSessions lira ensuite pour composer
+  les séances types de la semaine — une spécificité jamais mentionnée ici ne se traduira jamais en
+  contenu concret plus tard.
 - Cohérence arithmétique : si "summary"/"warnings" décrivent le plan en nombre de semaines par phase
   (ex. "X semaines de base puis Y de build..."), vérifie que X+Y+... correspond EXACTEMENT à
   ${parsedInput.weekCount} avant de répondre — jamais une description qui ne colle pas au tableau

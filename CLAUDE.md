@@ -5101,6 +5101,88 @@ fidélité aux règles "jamais inventé" sur une vraie page) est également inv�
 réseau à un site externe depuis ce sandbox et sans `ANTHROPIC_API_KEY` — à confirmer par
 l'utilisateur au premier usage réel.
 
+### Phase C — Générateur de plan multi-objectifs (livrée)
+
+Retour utilisateur (chantier "Gestion du plan — objectifs multi-saison", voir Phases A/B ci-dessus) :
+"l'objectif est de pouvoir... plannifier sa saison complète et du coup à l'IA de développer au mieux
+ce plan d'entraînement." Avant cette phase, `trainingPlanGeneration` ne pouvait piloter un plan que
+vers UN SEUL objectif daté — cette phase fait réellement périodiser le plan autour de PLUSIEURS
+objectifs à la fois, avec affûtage avant chacun et reconstruction entre deux, les objectifs de
+qualité (sans date) teintant le focus en continu plutôt que de piloter la durée.
+
+**`trainingPlanGeneration`** (`training-plan-generation-flow.ts`) — `goal` (singulier) remplacé par
+`goals` (`z.array(PlanGoalInputSchema).min(1)`, kind/dates/distance/dénivelé/qualityFocus/
+researchSummary/targetOutcome/priority par objectif). Les sections du prompt distinguent désormais
+**OBJECTIFS DATÉS DU PLAN** (triés du plus proche au plus lointain, chacun avec sa date/mesure/
+recherche IA — voir Phase B) et **OBJECTIFS DE QUALITÉ DU PLAN** (sans échéance). Principes de
+périodisation réécrits : un "peak"/"taper" avant CHAQUE objectif daté qui tombe dans la fenêtre du
+plan (jamais un seul pic en fin de plan s'il y en a plusieurs), une phase "build"/"base" de
+reconstruction entre deux objectifs consécutifs, un objectif daté hors de la fenêtre du plan
+simplement mentionné dans `warnings` (jamais un affûtage prématuré forcé pour lui), et les objectifs
+de qualité qui doivent se refléter dans le `focus` des semaines build/peak en continu (même règle de
+spécificité déjà en place, généralisée au pluriel) — sans schéma de sortie changé, seul l'input/le
+prompt évoluent.
+
+**Durée du plan — jusqu'au PLUS LOINTAIN objectif daté sélectionné** (`use-training-plan.ts`,
+`generate()`) — `weekCount` était calculé depuis l'unique objectif ; calculé désormais depuis
+`goalAnchorDate()` du plus lointain des objectifs DATÉS passés à `generate()`, toujours clampé à
+`clampPlanWeeks()` (~6 mois, inchangé — "au-delà, régénérer plus près de l'événement est plus
+fidèle qu'un seul appel longue portée"). Un objectif plus lointain que cette fenêtre reste cité au
+modèle (pour sa prise en compte narrative/warnings) mais ne s'étend jamais au-delà de ce plafond.
+**L'objectif PRINCIPAL reste le plus proche des objectifs datés** (`eventName`/`eventDate`/
+`targetOutcome` top-level sur `TrainingPlanDoc`, inchangés) — pour que tout code existant qui ne
+connaît qu'un seul objectif (`computePlanProgress`, l'en-tête "Jj avant l'objectif", la
+recalibration via `use-recalibrate-plan.ts`) continue de fonctionner sans changement : un plan de
+saison affiche toujours "dans combien de jours est MON PROCHAIN objectif", pas le dernier de la
+saison.
+
+**`PlanGoalSnapshot`/`buildGoalSnapshots()`** (`training-plan-types.ts`, pur/testé) — nouveau champ
+`TrainingPlanDoc.goals?: PlanGoalSnapshot[]`, une trace de TOUS les objectifs retenus à la
+génération (jamais retouchée par une recalibration, même discipline que `originalWeeks`) — pour
+qu'un plan continue de raconter fidèlement pour quoi il a été construit même si l'athlète modifie/
+supprime un objectif après coup. `buildGoalSnapshots()` omet chaque champ optionnel absent plutôt
+que `undefined` (Firestore refuse `undefined`, même piège déjà documenté en Phase A pour
+`buildGoalUpdatePatch()`) — pas encore consommé par aucune UI dans cette phase (préparation pour une
+future narration/vue multi-objectifs plus riche, hors scope ici).
+
+**`checkGoalTapering()`** (`training-plan-types.ts`, pur/testé) — garde-fou déterministe EN PLUS de
+la règle de prompt "affûte avant CHAQUE objectif daté", même discipline que `flagFtpTestWeek()`/
+`stripWeekdayMentions()` : une instruction de prompt seule reste une préférence que le modèle peut
+ignorer, jamais une garantie. Pour chaque objectif daté dont l'échéance tombe dans la fenêtre du
+plan généré, vérifie que la semaine qui la contient OU celle juste avant est en phase "taper"/
+"peak" — sinon, une chaîne d'avertissement honnête ajoutée à `warnings` (jamais une correction
+automatique de la périodisation choisie par l'IA — retoucher un choix éditorial déterministement
+serait un second auteur qui contredit le premier, pas la correction d'un fait objectif comme une
+date). Un objectif daté hors de la fenêtre du plan est silencieusement ignoré ici — hors de portée
+de CE plan, déjà géré par la règle de prompt correspondante.
+
+**UI** (`plan-tab.tsx`, "Créer un plan"/"Nouveau plan") — le `Select` à choix UNIQUE est remplacé
+par une liste à CASES À COCHER de tous les objectifs datés à venir (`upcomingGoals()`), toutes
+pré-sélectionnées par défaut dès leur chargement (`goalSelectionInitRef`) — "planifier sa saison
+complète" par défaut plutôt qu'un objectif isolé, l'athlète peut ensuite décocher un objectif
+devenu caduc sans le supprimer de sa mémoire coach. Les objectifs DE QUALITÉ n'ont, eux, jamais de
+case à cocher — ils n'ont pas de date qui pourrait les rendre "hors de propos" pour ce plan précis,
+donc toujours inclus par construction dès qu'ils existent (juste mentionnés en une ligne
+d'information, avec leurs libellés `QUALITY_FOCUS_LABELS`). Le bouton "Générer le plan" reste
+désactivé tant qu'aucun objectif daté n'est coché (`selectedGoalIds.size === 0`).
+
+**Portée volontairement limitée, consciemment différée** : la recalibration (`use-recalibrate-
+plan.ts`/`training-plan-recalibration-flow.ts`) reste single-goal (`plan.eventName`/`eventDate`) —
+elle a déjà accès à TOUS les objectifs via `buildCoachContext()` (câblé en Phase A), donc reste
+goal-aware pour le contexte qualitatif, mais sa logique de recalibration elle-même ne raisonne
+toujours qu'autour de l'objectif principal ; approfondir sa propre conscience multi-objectifs reste
+pour une future phase si le besoin se confirme à l'usage. Les outils Stella (`recalibrate_plan`,
+`set_weekly_availability`) ne changent pas non plus de ce chantier. **Phase D (modification à tout
+moment avec validation explicite + email Resend) reste à construire, sa propre PR.**
+
+Tests (`training-plan-types.test.ts`, 11 nouveaux — `buildGoalSnapshots` ×5, `checkGoalTapering` ×6)
+— 1039/1039 au total, tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico`
+documentée partout ailleurs dans ce fichier) — la liste à cases à cocher et son texte d'aide sont
+invérifiables visuellement dans ce sandbox ; le comportement réel de la périodisation multi-
+objectifs (le modèle respecte-t-il bien la règle "un pic par objectif" en pratique, au-delà du
+garde-fou déterministe qui ne vérifie qu'un minimum) est invérifiable sans `ANTHROPIC_API_KEY` — à
+confirmer par l'utilisateur à la prochaine génération réelle d'un plan avec plusieurs objectifs.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
