@@ -5328,6 +5328,65 @@ tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico
 ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel, en particulier sur
 le formulaire "Ajouter un objectif" qui a motivé ce correctif.
 
+## Recherche IA du lien d'un objectif : vraie "vision de coach" (profil/difficulté/charge/points d'attention)
+
+Retour utilisateur, suite directe de la Phase B ("Gestion du plan — objectifs multi-saison", voir
+plus haut) : "quand l'IA analyse le site donné pour la course, je pense qu'il faut en ressortir une
+vision de coach, quel est cet objectif, les difficultés, le profile, la charge de travail,
+l'objectif final, les points d'attention etc... une analyse complète." La Phase B livrée ne
+produisait qu'un `summary` (2-4 phrases) + `distanceKm`/`elevationM` — un résumé factuel plat, pas
+la décomposition en vraies catégories de coaching demandée.
+
+**`research-goal-link-flow.ts` — output étendu de 3 à 7 champs** : `profile` (terrain, répartition
+du dénivelé, altitude), `difficulty` (principales difficultés déductibles des faits réels),
+`trainingDemands` (ce que l'épreuve demande comme capacités à l'entraînement), `finishDefinition`
+("l'objectif final" — ce que signifie concrètement terminer/réussir : barrière horaire, sommet,
+catégorie, format), `attentionPoints` (liste de points de vigilance spécifiques à CETTE épreuve).
+
+**Discipline "jamais inventé", étendue aux nouveaux champs avec une nuance assumée** — `profile`/
+`difficulty`/`finishDefinition` restent nullable et suivent EXACTEMENT la même règle que `distanceKm`/
+`elevationM` depuis la Phase B : null si la page ne le dit pas explicitement, jamais une déduction
+depuis le nom de l'événement. `trainingDemands`/`attentionPoints`, en revanche, SONT le vrai jugement
+de coach demandé — une inférence légitime fondée sur les faits réels déjà extraits ("X m de D+ sur
+Y km implique un travail de force en côte conséquent" est une analyse de coach acceptable), mais
+jamais un détail de parcours non confirmé par le texte (le prompt interdit explicitement d'affirmer,
+par exemple, qu'il y a du single-track technique si rien ne le dit). `trainingDemands` reste donc
+non-nullable (toujours au moins une phrase honnête, "information insuffisante..." si la page ne donne
+presque rien) — même convention que `summary` ; `attentionPoints` reste un tableau jamais `null`,
+vide si rien de spécifique à signaler.
+
+**`CoachGoal`** (`coach-memory-types.ts`) gagne 5 champs optionnels en miroir
+(`researchProfile`/`researchDifficulty`/`researchTrainingDemands`/`researchFinishDefinition`/
+`researchAttentionPoints`) — absents sur tout objectif analysé avant ce chantier, l'UI masque
+simplement chaque section non renseignée plutôt que d'afficher un bloc vide. `use-research-goal-
+link.ts` les écrit systématiquement à chaque analyse (jamais de "manual wins" ici, contrairement à
+`distanceKm`/`elevationM` : ces 5 champs n'ont pas d'équivalent de saisie manuelle, une ré-analyse
+les remplace donc toujours entièrement) ; `buildGoalUpdatePatch()` (`coach-goal-form-fields.tsx`)
+les efface avec `researchSummary`/`researchedAt` si `externalUrl` disparaît (même raison déjà en
+place : toute la recherche devient orpheline sans son lien).
+
+**UI** (`GoalsPanel`, `coach-memory-tab.tsx`) — l'encart "Recherche IA" devient "Vision du coach IA",
+avec une sous-section par champ renseigné (icône + libellé : Profil du parcours/Difficultés/Charge
+de travail demandée/Réussir cet objectif/Points d'attention en liste à puces) plutôt qu'un seul
+paragraphe — directement la décomposition demandée par l'utilisateur.
+
+**Portée volontairement limitée, consciemment différée** : `buildCoachContext()`/
+`trainingPlanGeneration` continuent de ne citer QUE `researchSummary` (comportement inchangé) — les
+5 nouveaux champs ne sont PAS (encore) propagés dans le prompt de génération de plan, pour rester
+scopé à la demande réelle ("ressortir une vision" = un affichage pour l'athlète, pas une refonte du
+contexte envoyé au générateur de plan). Les enrichir pourrait être une suite naturelle si le besoin
+se confirme. Pas de champ `targetOutcome`/objectif personnel de l'athlète passé au flow non plus —
+`finishDefinition` décrit ce que l'ÉPREUVE elle-même exige pour être réussie (barrière horaire,
+format...), jamais une comparaison au ressenti personnel de l'athlète, pour ne pas mélanger
+recherche factuelle sur un événement et évaluation de faisabilité d'un objectif individuel (qui
+reste le rôle de `trainingPlanGeneration`).
+
+Pas de nouveau test (schéma Zod étendu + texte de prompt uniquement, aucune nouvelle logique pure à
+isoler — même famille que les autres correctifs de prompt documentés dans ce fichier) — 1039/1039
+tests inchangés, tsc/eslint/build clean. **Non vérifié à l'écran NI en conditions réelles** —
+invérifiable sans `ANTHROPIC_API_KEY` (absente de ce sandbox) et sans accès réseau à un vrai site
+d'événement ; à confirmer par l'utilisateur à la prochaine analyse de lien réelle.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

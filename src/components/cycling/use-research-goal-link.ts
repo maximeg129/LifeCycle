@@ -9,7 +9,7 @@
 // de la recherche.
 
 import { useState } from 'react'
-import { doc, updateDoc } from 'firebase/firestore'
+import { doc, updateDoc, deleteField } from 'firebase/firestore'
 import { format } from 'date-fns'
 import { useUser, useFirestore } from '@/firebase'
 import { errorEmitter } from '@/firebase/error-emitter'
@@ -40,6 +40,17 @@ export function useResearchGoalLink() {
       const patch: Record<string, any> = {
         researchSummary: result.data.summary,
         researchedAt: format(new Date(), 'yyyy-MM-dd'),
+        // "Vision de coach" — retour utilisateur : "difficultés, profil,
+        // charge de travail, objectif final, points d'attention... une
+        // analyse complète" (voir research-goal-link-flow.ts). Jamais de
+        // "manual wins" ici, contrairement à distanceKm/elevationM
+        // ci-dessous — ces champs n'ont pas d'équivalent de saisie
+        // manuelle, une ré-analyse les remplace donc toujours entièrement.
+        researchProfile: result.data.profile ?? deleteField(),
+        researchDifficulty: result.data.difficulty ?? deleteField(),
+        researchTrainingDemands: result.data.trainingDemands,
+        researchFinishDefinition: result.data.finishDefinition ?? deleteField(),
+        researchAttentionPoints: result.data.attentionPoints.length > 0 ? result.data.attentionPoints : deleteField(),
       }
       // Manual wins — une valeur déjà saisie par l'athlète n'est jamais écrasée.
       if (goal.distanceKm == null && result.data.distanceKm != null) patch.distanceKm = result.data.distanceKm
