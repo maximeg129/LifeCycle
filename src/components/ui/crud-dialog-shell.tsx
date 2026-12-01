@@ -68,7 +68,16 @@ export function CrudDialogShell({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
-      <DialogContent className={cn('max-w-md', contentClassName)}>
+      {/* max-h/overflow-y-auto by default — retour utilisateur : un formulaire plus long que la
+          fenêtre (ex. AddCoachGoalDialog, type+date+priorité+distance+dénivelé+lien+résultat) n'avait
+          aucun moyen de défiler jusqu'au bouton "Enregistrer", DialogContent (ui/dialog.tsx) n'ayant
+          lui-même aucune contrainte de hauteur. Avant ce correctif, chaque dialogue avait dû le
+          redécouvrir et le corriger un par un via contentClassName (voir add-bike-dialog.tsx,
+          ride-analysis-dialog.tsx...) — environ un tiers des ~19 dialogues CRUD ne l'avaient encore
+          jamais fait. `cn()` (tailwind-merge) laisse un `contentClassName` explicite écraser ces
+          valeurs par défaut, donc aucun des dialogues déjà corrigés individuellement ne change de
+          comportement. */}
+      <DialogContent className={cn('max-w-md max-h-[90vh] overflow-y-auto', contentClassName)}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}

@@ -5295,6 +5295,39 @@ Aucune nouvelle logique pure, aucun test touché — 1039/1039 inchangés, tsc/e
 **Non vérifié à l'écran** (même limite `favicon.ico` documentée partout ailleurs dans ce fichier)
 — à confirmer par l'utilisateur au premier rendu réel.
 
+## Bug réel corrigé : dialogues CRUD sans ascenseur — formulaire plus long que la fenêtre inatteignable
+
+Retour utilisateur, capture d'écran du dialogue "Ajouter un objectif" (`AddCoachGoalDialog`, le
+Sheet "Mémoire coach" déménagé sur Plan ci-dessus) : "quand je rentre un objectif le formulaire de
+saisie n'a pas d'ascenceur de navigation ce qui rend la saisie difficile." Sur un type d'objectif
+daté, ce formulaire empile type/nom/date/priorité/distance/dénivelé/lien/résultat visé — largement
+plus haut que la fenêtre sur mobile — et le bouton "Enregistrer" (dans `DialogFooter`) devenait
+inatteignable.
+
+**Root cause, structurelle plutôt que propre à ce seul dialogue** — `DialogContent` (`ui/dialog.tsx`)
+n'a jamais eu de contrainte de hauteur ni de `overflow-y-auto` par défaut. Chaque dialogue qui a fini
+par dépasser la hauteur de la fenêtre a dû le redécouvrir et le corriger individuellement via
+`contentClassName`/`className` (`max-h-[85vh|90vh] overflow-y-auto`, déjà en place sur
+`add-bike-dialog.tsx`/`ride-analysis-dialog.tsx`/`edit-meal-dialog.tsx`... — 8 fichiers au total) —
+mais environ un TIERS des ~19 dialogues qui passent par `CrudDialogShell` (`add-coach-goal-dialog.tsx`/
+`edit-coach-goal-dialog.tsx` compris) ne l'avaient encore jamais fait, simplement parce que leur
+formulaire n'avait pas encore été poussé assez loin pour que le symptôme apparaisse.
+
+**Correctif posé une seule fois, dans le chrome partagé** — `CrudDialogShell` (`ui/crud-dialog-
+shell.tsx`), dont la raison d'être explicite est justement "le chrome autour [des dialogues], qui ne
+diffère jamais" (voir son commentaire de tête), pose désormais `max-h-[90vh] overflow-y-auto` par
+défaut sur son `DialogContent` — `cn()` (tailwind-merge) laisse un `contentClassName` explicite
+écraser cette valeur par défaut sans conflit, donc les dialogues déjà corrigés un par un (`add-bike-
+dialog.tsx` et consorts, qui passent déjà `max-h-[90vh] overflow-y-auto`) ne changent pas de
+comportement — seuls ceux qui n'avaient encore jamais eu ce correctif en bénéficient maintenant.
+Les dialogues qui n'utilisent PAS `CrudDialogShell` (ex. `ride-analysis-dialog.tsx`, déjà corrigé
+individuellement) restent inchangés, hors scope de ce fichier partagé.
+
+Changement de classes CSS uniquement, aucune logique pure touchée — 1039/1039 tests inchangés,
+tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico` documentée partout
+ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel, en particulier sur
+le formulaire "Ajouter un objectif" qui a motivé ce correctif.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
