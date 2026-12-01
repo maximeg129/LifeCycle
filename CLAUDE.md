@@ -5260,6 +5260,41 @@ route, 38 routes au total). **Non vérifié à l'écran NI en conditions réelle
 `RESEND_API_KEY`/domaine vérifié (absents de ce sandbox) et sans accès à un vrai compte Firebase
 Auth avec email ; à confirmer par l'utilisateur une fois le secret Resend configuré en prod.
 
+## Mémoire coach déménagée de Coach vers Plan
+
+Retour utilisateur, capture d'écran du pill-switcher Blessures/Style de vie/Objectifs/Faits
+retenus à l'appui : "je pense qu'il serait bien de bouger ces data sous plan ?" — ce panneau
+(`CoachMemoryTab`) vivait jusqu'ici dans Coach (`/coach`, la destination "Activités"), derrière le
+menu "Plus" aux côtés de Bibliothèque (voir "Page Coach restructurée : 7 → 6 sous-onglets" plus
+haut).
+
+**Diagnostic** — placement historique sans lien direct avec Activités (sorties/détail/analyse) ;
+en revanche, Objectifs pilote DIRECTEMENT la génération de plan (`plan-tab.tsx`'s `NewPlanForm`
+lit déjà `memory.goals` via `upcomingGoals()`/`isQualityGoal()`, voir "Gestion du plan — objectifs
+multi-saison" plus haut) et les 3 autres sous-onglets (blessures/style de vie/faits retenus)
+alimentent le même `buildCoachContext()` que ce plan consomme — Plan est donc la vraie destination
+thématique, pas Coach.
+
+**`CoachMemoryTab` réutilisé tel quel** (aucune logique dupliquée) — seul son point d'entrée
+change : un bouton "Mémoire coach" (`BrainCircuit`) dans l'en-tête de `plan-tab.tsx` (les deux
+branches — formulaire "Nouveau plan"/aucun plan actif, et plan actif) ouvre un `Sheet` (`side=
+"bottom"`, `max-h-[85vh]`, même patron que les feuilles de détail du calendrier du plan,
+`plan-week-calendar.tsx`) contenant le composant intact. Chargé en `next/dynamic` — même
+discipline de lazy-loading que son ancien hôte (`coach/page.tsx` le chargeait déjà ainsi) : le
+contenu (4 sous-onglets, dialogues d'ajout/édition d'objectif/blessure) ne doit jamais alourdir le
+chargement initial de `/plan`, qui affiche déjà la grille complète du plan.
+
+**`coach/page.tsx`** — `'memory'` retiré de `VALID_TABS` (6 → `['rides', 'weather', 'library']`),
+`CoachMemoryTab` plus jamais importé ici, le menu "Plus" ne garde plus que Bibliothèque. Le texte
+d'aide "Ajoutez d'abord un objectif..." (`NewPlanForm`, `plan-tab.tsx`) et la règle du prompt
+système de Stella sur la suppression d'un objectif/d'une blessure (`coach-chat-flow.ts`) sont
+mis à jour pour pointer vers ce nouveau bouton plutôt que l'ancien onglet Coach disparu.
+
+Aucune nouvelle logique pure, aucun test touché — 1039/1039 inchangés, tsc/eslint/build clean
+(`/coach` redescend en taille de bundle, `/plan` récupère ce composant en chargement à la demande).
+**Non vérifié à l'écran** (même limite `favicon.ico` documentée partout ailleurs dans ce fichier)
+— à confirmer par l'utilisateur au premier rendu réel.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
@@ -5779,7 +5814,8 @@ propre fichier plain (sans `'use server'`)**, jamais être exportée à côté d
   `add_remembered_fact`, `update_injury_status`) — retour utilisateur : Stella devait pouvoir appliquer ce
   qu'on lui demande ("mets à jour mon objectif", "note que...") plutôt que seulement en discuter. Aucun
   outil de suppression n'est exposé (une blessure/un objectif supprimé par erreur via une phrase ambiguë
-  serait pénible à récupérer) — ça reste une action de l'onglet Mémoire coach. Le flow lui-même ne peut PAS
+  serait pénible à récupérer) — ça reste une action du bouton Mémoire coach (page Plan, voir "Mémoire
+  coach déménagée de Coach vers Plan" plus bas). Le flow lui-même ne peut PAS
   écrire dans Firestore (aucun client Firestore authentifié côté serveur, voir Authentification) : un appel
   d'outil revient donc au client comme `{type:'tool_use', ...}` plutôt que d'être exécuté ici ;
   `executeToolCall()` dans `use-coach-chat.ts` fait l'écriture réelle (mêmes patterns setDoc/updateDoc/

@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,7 +9,8 @@ import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Sparkles, Loader2, Target, Archive, ChevronDown, History, RefreshCw, ShieldAlert, TrendingUp, ShieldQuestion, CalendarClock } from 'lucide-react'
+import { Sparkles, Loader2, Target, Archive, ChevronDown, History, RefreshCw, ShieldAlert, TrendingUp, ShieldQuestion, CalendarClock, BrainCircuit } from 'lucide-react'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { format, subDays } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { cn } from '@/lib/utils'
@@ -38,6 +40,15 @@ import { PlanAttentionBadge } from './plan-attention-badge'
 import { IntervalsOnboardingNotice } from './intervals-onboarding-notice'
 import { PlanAvailabilityDialog, DEFAULT_WEEKLY_AVAILABILITY, formatDayMinutes } from './plan-availability-dialog'
 
+// Chargé à la demande — même discipline que son ancien hôte (coach/page.tsx,
+// avant ce déménagement) : le contenu (4 sous-onglets, dialogues d'ajout/
+// édition) ne doit jamais alourdir le chargement initial de /plan, qui
+// affiche déjà la grille complète du plan — seulement nécessaire une fois
+// le bouton "Mémoire coach" cliqué.
+const CoachMemoryTab = dynamic(() => import('./coach-memory-tab').then((m) => m.CoachMemoryTab), {
+  loading: () => <Skeleton className="h-[400px] w-full rounded-lg" />,
+})
+
 // kJ budget/gouverneur/PMC ont besoin de 12 semaines d'historique de
 // fitness (même fenêtre que l'ancienne instance sur /cycling, voir
 // CLAUDE.md "Restructuration complète... Indicateurs Cyclisme") — calculée
@@ -60,6 +71,19 @@ const PMC_OLDEST = format(subDays(new Date(), 84), 'yyyy-MM-dd')
 // trainingPlans, même donnée) plutôt que de la recevoir en props depuis un
 // parent commun : les deux écrans sont maintenant des ROUTES séparées,
 // sans ancêtre React partagé pour threader un seul appel de hook.
+//
+// ── Mémoire coach (Blessures/Style de vie/Objectifs/Faits retenus) ──────
+// Retour utilisateur, capture d'écran du pill-switcher à l'appui : "je
+// pense qu'il serait bien de bouger ces data sous Plan." Déménagée depuis
+// Coach (menu "Plus", voir CLAUDE.md "Page Coach restructurée"/"Audit UX
+// Coach") vers un bouton "Mémoire coach" ici — thématiquement plus proche
+// de sa vraie place : Objectifs pilote directement la génération de plan
+// (voir "Ajoutez d'abord un objectif..." dans NewPlanForm ci-dessous) et
+// les 3 autres sous-onglets alimentent le même buildCoachContext que ce
+// plan consomme. CoachMemoryTab est réutilisé tel quel (même composant,
+// même logique) — seul son point d'entrée change, dans un Sheet plutôt
+// qu'un onglet Coach, même patron que les feuilles de détail du plan
+// (plan-week-calendar.tsx : side="bottom", max-h-[85vh]).
 export function PlanTab() {
   const {
     activePlan, isLoadingPlan, isGenerating, goals, isLoadingGoals, generate, archivePlan,
@@ -122,6 +146,7 @@ export function PlanTab() {
   const [showPlanReasoning, setShowPlanReasoning] = useState(false)
   const [availabilityDialogOpen, setAvailabilityDialogOpen] = useState(false)
   const [isSavingAvailability, setIsSavingAvailability] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const { toast } = useToast()
   const [selectedWeekNumber, setSelectedWeekNumber] = useState<number | null>(null)
 
@@ -252,7 +277,7 @@ export function PlanTab() {
           <Skeleton className="h-10 w-full" />
         ) : upcoming.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Ajoutez d&apos;abord un objectif à venir dans l&apos;onglet &laquo;&nbsp;Mémoire coach&nbsp;&raquo; pour pouvoir générer un plan.
+            Ajoutez d&apos;abord un objectif à venir via le bouton &laquo;&nbsp;Mémoire coach&nbsp;&raquo; ci-dessus pour pouvoir générer un plan.
           </p>
         ) : (
           <>
@@ -345,6 +370,23 @@ export function PlanTab() {
     />
   )
 
+  const memorySheet = (
+    <Sheet open={memoryOpen} onOpenChange={setMemoryOpen}>
+      <SheetContent side="bottom" className="max-h-[85vh] overflow-y-auto rounded-t-3xl">
+        <SheetHeader className="text-left mb-3">
+          <SheetTitle>Mémoire coach</SheetTitle>
+        </SheetHeader>
+        <CoachMemoryTab governorStatus={governor.status} />
+      </SheetContent>
+    </Sheet>
+  )
+
+  const memoryButton = (
+    <Button variant="outline" size="sm" onClick={() => setMemoryOpen(true)} className="gap-2">
+      <BrainCircuit className="w-4 h-4" /> Mémoire coach
+    </Button>
+  )
+
   // Budget kJ / gouverneur / PMC — ni l'un ni l'autre ne dépend d'un plan
   // actif (ils tournaient déjà sans condition de plan sur /cycling avant
   // ce déménagement), donc rendus dans les DEUX branches ci-dessous (plan
@@ -362,12 +404,14 @@ export function PlanTab() {
   if (!activePlan || showNewPlanForm) {
     return (
       <div className="space-y-6">
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {memoryButton}
           <Button variant="outline" size="sm" onClick={() => setAvailabilityDialogOpen(true)} className="gap-2">
             <CalendarClock className="w-4 h-4" /> Disponibilité
           </Button>
         </div>
         {availabilityDialog}
+        {memorySheet}
         {!canSendToIntervals && (
           <IntervalsOnboardingNotice message="Intervals.icu non connecté — le plan peut se générer, mais les séances ne pourront pas être envoyées sur votre calendrier." />
         )}
@@ -387,6 +431,7 @@ export function PlanTab() {
   return (
     <div className="space-y-6">
       {availabilityDialog}
+      {memorySheet}
       <Card className="lc-card">
         <CardHeader className="flex flex-row items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
@@ -413,7 +458,8 @@ export function PlanTab() {
               )}
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
+            {memoryButton}
             <Button variant="outline" size="sm" onClick={() => setAvailabilityDialogOpen(true)} className="gap-2">
               <CalendarClock className="w-4 h-4" /> Disponibilité
             </Button>

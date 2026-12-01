@@ -2,14 +2,17 @@
 
 // Coach → "Activités" — refonte UI/IA (LifeCycle_Pro_UX_Engine_Review.md
 // §3.1/3.4) : cette page reste à l'URL /coach (trop de liens/deep-links
-// existants — ?tab=memory/library, le bouton flottant Stella — pour la
+// existants — ?tab=library, le bouton flottant Stella — pour la
 // renommer sans bénéfice réel) mais EST désormais la destination
 // "Activités" de la nouvelle IA à 3 entrées (Aujourd'hui/Plan/Activités).
 // "Aujourd'hui" (ex-premier onglet, `TrainingPlanTab`) a déménagé sur
 // /cycling — voir CLAUDE.md et le commentaire de tête de ce fichier côté
 // cycling/page.tsx — donc le premier onglet ici redevient Journal, le
 // cœur de cette destination (sorties + détail + analyse). Météo & Tenue et
-// le menu "Plus" (Mémoire coach/Bibliothèque) restent inchangés.
+// le menu "Plus" (Bibliothèque) restent inchangés.
+// ⚠️ "Mémoire coach" a quitté cette page — retour utilisateur : "je pense
+// qu'il serait bien de bouger ces data sous Plan" — voir plan-tab.tsx
+// (bouton "Mémoire coach", Sheet) et CLAUDE.md.
 // Reconstruction complète de cet écran (détail activité, filtres, charts —
 // voir LifeCycle_Pro_UI_Spec.md §Activités) différée à un chantier séparé,
 // voir CLAUDE.md.
@@ -24,17 +27,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { Activity, CloudSun, BrainCircuit, Library, MoreHorizontal } from 'lucide-react'
+import { Activity, CloudSun, Library, MoreHorizontal } from 'lucide-react'
 import { useAthlete } from '@/hooks/use-intervals'
-import { useGovernor } from '@/components/cycling/use-governor'
 
 const RidesJournalTab = dynamic(() => import('@/components/coach/rides-journal-tab').then(m => m.RidesJournalTab), {
   loading: () => <Skeleton className="h-[400px] w-full rounded-lg" />,
 })
 const WeatherOutfitTab = dynamic(() => import('@/components/coach/weather-outfit-tab').then(m => m.WeatherOutfitTab), {
-  loading: () => <Skeleton className="h-[400px] w-full rounded-lg" />,
-})
-const CoachMemoryTab = dynamic(() => import('@/components/cycling/coach-memory-tab').then(m => m.CoachMemoryTab), {
   loading: () => <Skeleton className="h-[400px] w-full rounded-lg" />,
 })
 const CoachLibraryTab = dynamic(() => import('@/components/cycling/coach-library-tab').then(m => m.CoachLibraryTab), {
@@ -45,8 +44,11 @@ const CoachLibraryTab = dynamic(() => import('@/components/cycling/coach-library
 // Stella en bouton flottant" — remplacée par l'overlay flottant de
 // sidebar.tsx (StellaChatTab n'est donc jamais importé ici). "today" a
 // quitté VALID_TABS avec ce chantier (son contenu vit sur /cycling) — le
-// premier onglet valide/par défaut redevient "rides" (Journal).
-const VALID_TABS = ['rides', 'weather', 'memory', 'library'] as const
+// premier onglet valide/par défaut redevient "rides" (Journal). "memory" a
+// quitté VALID_TABS avec le déménagement de Mémoire coach vers Plan (voir
+// plan-tab.tsx) — plus aucune valeur n'a jamais besoin de pointer vers
+// ?tab=memory depuis ici.
+const VALID_TABS = ['rides', 'weather', 'library'] as const
 type CoachTab = (typeof VALID_TABS)[number]
 
 // Lit ?tab=... (bouton flottant Stella de la nav mobile — sidebar.tsx —
@@ -56,7 +58,6 @@ type CoachTab = (typeof VALID_TABS)[number]
 // basculer toute la page en rendu client pur.
 function CoachTabs() {
   const athlete = useAthlete()
-  const governor = useGovernor()
   const searchParams = useSearchParams()
   const paramTab = searchParams.get('tab')
   const initialTab: CoachTab = (VALID_TABS as readonly string[]).includes(paramTab ?? '') ? (paramTab as CoachTab) : 'rides'
@@ -66,13 +67,14 @@ function CoachTabs() {
   // des applications compétitrices" (COACH_UX_AUDIT.md §4.D) — aucun des 3
   // concurrents examinés (Join, Frive, TrainerRoad) ne met un écran de
   // configuration (mémoire/bibliothèque de sources) au même niveau de nav
-  // qu'un écran d'usage quotidien (Plan/Journal). Mémoire coach et
-  // Bibliothèque restent de vrais onglets (même valeur, même TabsContent —
-  // rien ne change côté deep-link ?tab=memory/library) mais leur déclencheur
-  // sort de la TabsList pour un menu "Plus", démoté visuellement. Tabs
-  // devient contrôlé (value/onValueChange) pour que ce menu puisse changer
+  // qu'un écran d'usage quotidien (Plan/Journal). Bibliothèque reste un
+  // vrai onglet (même valeur, même TabsContent — rien ne change côté
+  // deep-link ?tab=library) mais son déclencheur sort de la TabsList pour
+  // un menu "Plus", démoté visuellement — Mémoire coach a quitté cette
+  // page entièrement, voir le commentaire de tête du fichier. Tabs devient
+  // contrôlé (value/onValueChange) pour que ce menu puisse changer
   // l'onglet actif sans être lui-même un TabsTrigger Radix.
-  const isSecondaryTab = tab === 'memory' || tab === 'library'
+  const isSecondaryTab = tab === 'library'
 
   return (
     <Tabs value={tab} onValueChange={(v) => setTab(v as CoachTab)} className="space-y-6">
@@ -96,9 +98,6 @@ function CoachTabs() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            <DropdownMenuItem onClick={() => setTab('memory')} className="gap-2">
-              <BrainCircuit className="w-4 h-4" /> Mémoire coach
-            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setTab('library')} className="gap-2">
               <Library className="w-4 h-4" /> Bibliothèque
             </DropdownMenuItem>
@@ -111,9 +110,6 @@ function CoachTabs() {
       </TabsContent>
       <TabsContent value="weather" className="space-y-8">
         <WeatherOutfitTab />
-      </TabsContent>
-      <TabsContent value="memory" className="space-y-8">
-        <CoachMemoryTab governorStatus={governor.status} />
       </TabsContent>
       <TabsContent value="library" className="space-y-8">
         <CoachLibraryTab />

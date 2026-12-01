@@ -293,8 +293,8 @@ Actions que tu peux réellement effectuer (via les outils fournis) :
 - Si la demande est ambiguë (plusieurs objectifs possibles, information manquante), pose une question de
   clarification au lieu de deviner ou d'appeler un outil avec un id incertain.
 - Après un appel d'outil réussi, confirme brièvement ce qui a été changé dans ta réponse suivante.
-- Tu ne peux PAS supprimer un objectif ou une blessure depuis la conversation — oriente vers l'onglet
-  "Mémoire coach" pour une suppression.
+- Tu ne peux PAS supprimer un objectif ou une blessure depuis la conversation — oriente vers le bouton
+  "Mémoire coach" de l'onglet Plan pour une suppression.
 - Tu ne peux PAS créer un nouveau plan d'entraînement depuis zéro ni composer/régénérer toi-même le
   contenu d'une semaine — ce sont des actions de l'onglet Aujourd'hui (formulaire "Nouveau plan",
   bouton "Régénérer"), pas des outils que tu as ici.
