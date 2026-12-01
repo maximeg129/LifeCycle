@@ -33,6 +33,8 @@ import {
   phaseSegmentLabel,
   weekAdherencePercent,
   summarizeWeekStripLoad,
+  buildGoalSnapshots,
+  checkGoalTapering,
   type PlanWeekContent,
   type PlanWeek,
   type PlanWeekAdjustment,
@@ -1135,6 +1137,107 @@ describe('flagFtpTestWeek', () => {
     const weeks = flagFtpTestWeek(weeksOf(['base', 'base', 'build', 'build', 'recovery', 'build', 'peak', 'taper']))
     expect(weeks.filter((w) => w.recommendedFtpTest).length).toBe(1)
     expect(weeks[0].recommendedFtpTest).toBe(true)
+  })
+})
+
+describe('buildGoalSnapshots', () => {
+  function goal(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'g1',
+      userId: 'u1',
+      eventName: 'La Marmotte',
+      targetOutcome: 'Finir sous les 8h',
+      priority: 1,
+      createdAt: null as unknown,
+      ...overrides,
+    } as Parameters<typeof buildGoalSnapshots>[0][number]
+  }
+
+  it('keeps required fields and omits unset optional ones entirely (never undefined)', () => {
+    const [snapshot] = buildGoalSnapshots([goal({ kind: 'race', eventDate: '2026-07-05' })])
+    expect(snapshot).toEqual({ id: 'g1', kind: 'race', eventName: 'La Marmotte', targetOutcome: 'Finir sous les 8h', priority: 1, eventDate: '2026-07-05' })
+    expect('endDate' in snapshot).toBe(false)
+    expect('distanceKm' in snapshot).toBe(false)
+  })
+
+  it('includes every optional field that is actually set', () => {
+    const [snapshot] = buildGoalSnapshots([
+      goal({ kind: 'camp', eventName: 'Camp Majorque', eventDate: '2026-03-10', endDate: '2026-03-17', distanceKm: 450, elevationM: 8000 }),
+    ])
+    expect(snapshot.endDate).toBe('2026-03-17')
+    expect(snapshot.distanceKm).toBe(450)
+    expect(snapshot.elevationM).toBe(8000)
+  })
+
+  it('defaults an absent kind to race, matching resolvedGoalKind', () => {
+    const [snapshot] = buildGoalSnapshots([goal({ kind: undefined, eventDate: '2026-07-05' })])
+    expect(snapshot.kind).toBe('race')
+  })
+
+  it('has no eventDate for a quality goal', () => {
+    const [snapshot] = buildGoalSnapshots([goal({ kind: 'quality', eventName: 'Devenir grimpeur', qualityFocus: 'climbing' })])
+    expect('eventDate' in snapshot).toBe(false)
+    expect(snapshot.qualityFocus).toBe('climbing')
+  })
+
+  it('snapshots multiple goals in the given order', () => {
+    const snapshots = buildGoalSnapshots([
+      goal({ id: 'a', eventDate: '2026-07-05' }),
+      goal({ id: 'b', kind: 'quality', qualityFocus: 'sprint' }),
+    ])
+    expect(snapshots.map((s) => s.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('checkGoalTapering', () => {
+  function weeksOf(phases: PlanWeekContent['phase'][], startDateIso = '2026-06-01'): PlanWeek[] {
+    const skeleton = buildPlanWeekSkeleton(startDateIso, phases.length)
+    const content: PlanWeekContent[] = phases.map((phase) => ({ phase, focus: 'x', targetWeeklyMinutes: 300 }))
+    return mergePlanWeeks(skeleton, content)
+  }
+
+  it('is silent when the week containing the goal is itself taper/peak', () => {
+    const weeks = weeksOf(['base', 'build', 'taper']) // week 3 covers the goal below
+    const warnings = checkGoalTapering(weeks, [{ eventName: 'Course A', anchorDate: weeks[2].endDate }])
+    expect(warnings).toEqual([])
+  })
+
+  it('is silent when the week immediately before the goal is taper/peak', () => {
+    const weeks = weeksOf(['base', 'peak', 'recovery'])
+    // The goal lands in week 3 (recovery), but week 2 (peak) already covered the taper.
+    const warnings = checkGoalTapering(weeks, [{ eventName: 'Course A', anchorDate: weeks[2].startDate }])
+    expect(warnings).toEqual([])
+  })
+
+  it('warns honestly when neither the goal week nor the one before it is taper/peak', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    const warnings = checkGoalTapering(weeks, [{ eventName: 'Course A', anchorDate: weeks[2].endDate }])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('Course A')
+    expect(warnings[0]).toContain('semaine 3')
+  })
+
+  it('silently skips a goal dated beyond the plan\'s last week — out of scope for this plan', () => {
+    const weeks = weeksOf(['base', 'build'])
+    const beyond = weeks[1].endDate.replace('2026', '2027')
+    const warnings = checkGoalTapering(weeks, [{ eventName: 'Course future', anchorDate: beyond }])
+    expect(warnings).toEqual([])
+  })
+
+  it('checks each dated goal independently, one warning per unprepared goal', () => {
+    const weeks = weeksOf(['base', 'build', 'taper', 'build', 'build'])
+    const warnings = checkGoalTapering(weeks, [
+      { eventName: 'Course bien affûtée', anchorDate: weeks[2].endDate },
+      { eventName: 'Course mal affûtée', anchorDate: weeks[4].endDate },
+    ])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('Course mal affûtée')
+  })
+
+  it('returns an empty array for an empty goal list or an empty plan', () => {
+    const weeks = weeksOf(['base', 'taper'])
+    expect(checkGoalTapering(weeks, [])).toEqual([])
+    expect(checkGoalTapering([], [{ eventName: 'X', anchorDate: '2026-06-01' }])).toEqual([])
   })
 })
 

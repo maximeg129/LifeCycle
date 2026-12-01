@@ -33,6 +33,8 @@ import {
   buildPlanWeekSkeleton,
   mergePlanWeeks,
   flagFtpTestWeek,
+  checkGoalTapering,
+  buildGoalSnapshots,
   currentPlanWeek,
   planSessionExternalId,
   clampDateToWeek,
@@ -43,13 +45,14 @@ import {
   withExerciseSetsAdjusted,
   type PlanWeek,
   type PlanWeekSessionWithValidation,
+  type PlanGoalSnapshot,
   type SessionCompletion,
   type RollingWeekInput,
   type WeekdayAvailabilityMinutes,
 } from './training-plan-types'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import { buildWorkoutEventPayload } from './daily-workout-types'
-import type { CoachGoal } from './coach-memory-types'
+import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
 import type { CoachReason } from '@/ai/coach/outputContract'
 import { useActivities } from '@/hooks/use-intervals'
 import { describeActionDispatchError } from '@/lib/utils'
@@ -102,6 +105,18 @@ export interface TrainingPlanDoc {
    * qu'aucune recalibration n'a encore eu lieu.
    */
   recalibrations?: PlanRecalibrationEntry[]
+  /**
+   * Trace de TOUS les objectifs retenus à la génération (Phase C, "Gestion
+   * du plan — objectifs multi-saison") — jamais retouchée par une
+   * recalibration, même discipline que `originalWeeks`. `eventName`/
+   * `eventDate`/`targetOutcome` ci-dessus restent l'objectif PRINCIPAL (le
+   * plus proche parmi ceux-ci) pour tout code existant qui ne connaît qu'un
+   * seul objectif (computePlanProgress, l'en-tête "Jj avant l'objectif",
+   * la recalibration) — ce champ porte la liste complète, datés ET de
+   * qualité, pour une future UI/narration plus riche. Absent sur un plan
+   * créé avant cette phase.
+   */
+  goals?: PlanGoalSnapshot[]
 }
 
 // PlanRecalibrationEntry est maintenant défini dans use-recalibrate-plan.ts
@@ -170,25 +185,37 @@ export function useTrainingPlan() {
   // la séance en cours d'ajustement, pas toute la carte.
   const [adjustingLocationKey, setAdjustingLocationKey] = useState<string | null>(null)
 
+  /**
+   * Génère un plan de SAISON autour de TOUS les objectifs sélectionnés —
+   * chantier "Gestion du plan — objectifs multi-saison", Phase C. `goals`
+   * remplace l'ancien paramètre `goal` singulier : au moins un objectif
+   * DATÉ (course/cyclosportive/camp) est requis pour piloter la durée du
+   * plan (`weekCount`, calculé jusqu'au plus LOINTAIN d'entre eux, clampé
+   * à ~6 mois — voir clampPlanWeeks) ; les objectifs de qualité (sans
+   * date) peuvent être inclus en plus, pour teinter le focus en continu,
+   * sans jamais influencer la durée. `plan-tab.tsx` (le formulaire "Nouveau
+   * plan") passe désormais TOUS les objectifs datés sélectionnés par
+   * l'athlète + TOUJOURS tous ses objectifs de qualité (ceux-ci n'ont pas
+   * de case à cocher — ils s'appliquent par construction, voir son propre
+   * commentaire).
+   */
   const generate = useCallback(async (
-    goal: CoachGoal & { id: string },
+    goals: (CoachGoal & { id: string })[],
     rawWeeklyMinutes: number,
     strength?: { include: boolean; weeklyMinutes?: number }
   ): Promise<boolean> => {
     if (!user || !db) return false
     const today = format(new Date(), 'yyyy-MM-dd')
     const weeklyAvailableMinutes = clampWeeklyMinutes(rawWeeklyMinutes)
-    // eventDate est maintenant optionnel sur CoachGoal (un objectif de
-    // qualité n'en a pas, voir coach-memory-types.ts) — mais ce formulaire
-    // "Nouveau plan" ne propose encore que des objectifs DATÉS
-    // (upcomingGoals() les filtre déjà en amont, plan-tab.tsx), donc
-    // toujours défini en pratique ; repli défensif sur `today` plutôt
-    // qu'un crash si jamais ça changeait. Choisir ENTRE plusieurs objectifs
-    // pour construire un vrai plan de saison est le chantier "Phase C", pas
-    // encore construit — un seul objectif daté continue de piloter le plan
-    // ici.
-    const eventDate = goal.eventDate ?? today
-    const weekCount = clampPlanWeeks(weeksUntilEvent(today, eventDate))
+
+    const datedGoals = sortGoalsForDisplay(goals.filter((g) => goalAnchorDate(g) != null))
+    if (datedGoals.length === 0) return false // le formulaire exige déjà au moins un objectif daté sélectionné
+    const primaryGoal = datedGoals[0] // le plus proche — pilote l'affichage existant "Jj avant l'objectif" (un seul objectif, voir computePlanProgress)
+    const latestDate = datedGoals.reduce((max, g) => {
+      const d = goalAnchorDate(g) as string
+      return d > max ? d : max
+    }, goalAnchorDate(primaryGoal) as string)
+    const weekCount = clampPlanWeeks(weeksUntilEvent(today, latestDate))
 
     setIsGenerating(true)
     try {
@@ -207,7 +234,21 @@ export function useTrainingPlan() {
 
       const result = await trainingPlanGeneration({
         today,
-        goal: { eventName: goal.eventName, eventDate, targetOutcome: goal.targetOutcome, priority: goal.priority },
+        goals: goals.map((g) => {
+          const input: Parameters<typeof trainingPlanGeneration>[0]['goals'][number] = {
+            kind: resolvedGoalKind(g),
+            eventName: g.eventName,
+            targetOutcome: g.targetOutcome,
+            priority: g.priority,
+          }
+          if (g.eventDate != null) input.eventDate = g.eventDate
+          if (g.endDate != null) input.endDate = g.endDate
+          if (g.distanceKm != null) input.distanceKm = g.distanceKm
+          if (g.elevationM != null) input.elevationM = g.elevationM
+          if (g.qualityFocus != null) input.qualityFocus = g.qualityFocus
+          if (g.researchSummary != null) input.researchSummary = g.researchSummary
+          return input
+        }),
         weekCount,
         weeklyAvailableMinutes,
         includeStrengthTraining: strength?.include,
@@ -232,6 +273,13 @@ export function useTrainingPlan() {
       // — voir flagFtpTestWeek pour le raisonnement complet (jamais confiée
       // au modèle, qui n'a pas de champ structuré pour le décider).
       const weeks = flagFtpTestWeek(mergePlanWeeks(skeleton, output.weeks))
+      // Phase C : garde-fou déterministe EN PLUS de la règle de prompt
+      // "affûte avant CHAQUE objectif daté" — voir checkGoalTapering pour
+      // le raisonnement complet (même discipline que flagFtpTestWeek).
+      const taperWarnings = checkGoalTapering(
+        weeks,
+        datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
+      )
 
       // Archive whatever was previously active — one active plan at a time.
       const existing = await getDocs(query(collection(db, `users/${user.uid}/trainingPlans`), where('status', '==', 'active')))
@@ -243,13 +291,17 @@ export function useTrainingPlan() {
         name: output.planName,
         status: 'active',
         startDate: weeks[0]?.startDate ?? today,
-        endDate: weeks[weeks.length - 1]?.endDate ?? eventDate,
-        eventName: goal.eventName,
-        eventDate,
-        targetOutcome: goal.targetOutcome,
+        endDate: weeks[weeks.length - 1]?.endDate ?? latestDate,
+        // Objectif PRINCIPAL (le plus proche) — voir le commentaire sur
+        // TrainingPlanDoc.goals plus haut pour pourquoi ces 3 champs
+        // restent single-goal.
+        eventName: primaryGoal.eventName,
+        eventDate: goalAnchorDate(primaryGoal) as string,
+        targetOutcome: primaryGoal.targetOutcome,
+        goals: buildGoalSnapshots(goals),
         weeklyAvailableMinutes,
         weeks,
-        warnings: output.warnings,
+        warnings: [...output.warnings, ...taperWarnings],
         summary: output.summary,
         reasons: output.reasons,
         verdict: output.verdict,

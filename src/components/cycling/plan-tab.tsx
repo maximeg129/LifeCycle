@@ -7,7 +7,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Sparkles, Loader2, Target, Archive, ChevronDown, History, RefreshCw, ShieldAlert, TrendingUp, ShieldQuestion, CalendarClock } from 'lucide-react'
 import { format, subDays } from 'date-fns'
@@ -20,7 +19,7 @@ import { useTrainingPreferences } from './use-training-preferences'
 import { useGovernor } from './use-governor'
 import { currentPlanWeek, computePlanProgress, PHASE_LABELS, PHASE_BADGE_CLASS } from './training-plan-types'
 import { RingGauge } from './ring-gauge'
-import { upcomingGoals } from './coach-memory-types'
+import { upcomingGoals, isQualityGoal, resolvedGoalKind, GOAL_KIND_LABELS, QUALITY_FOCUS_LABELS } from './coach-memory-types'
 import { EmptyState } from '@/components/ui/empty-state'
 import { checkLoadProgressionWithoutDeload } from '@/domain/cycling/validation/planValidator'
 import { SourceCitation } from '@/components/coach/source-citation'
@@ -69,6 +68,13 @@ export function PlanTab() {
   } = useTrainingPlan()
   const today = format(new Date(), 'yyyy-MM-dd')
   const upcoming = upcomingGoals(goals, today)
+  // Objectifs de qualité (VO2max/grimpeur/sprinteur...) — chantier "Gestion
+  // du plan — objectifs multi-saison", Phase C. Jamais une case à cocher
+  // (contrairement aux objectifs DATÉS ci-dessous) : ils n'ont pas de date
+  // qui pourrait les rendre "hors de propos" pour ce plan précis — ils
+  // teintent le focus en continu, donc toujours inclus par construction
+  // dès qu'ils existent dans la mémoire du coach.
+  const qualityGoals = useMemo(() => goals.filter(isQualityGoal), [goals])
 
   // Budget kJ / gouverneur de charge interne / PMC — déménagés ici depuis
   // Aujourd'hui (/cycling), voir CLAUDE.md "Restructuration complète...
@@ -82,7 +88,29 @@ export function PlanTab() {
   const governor = useGovernor()
 
   const trainingPrefs = useTrainingPreferences()
-  const [selectedGoalId, setSelectedGoalId] = useState<string>('')
+  // Objectifs DATÉS sélectionnés pour ce plan — chantier "Gestion du plan —
+  // objectifs multi-saison", Phase C : remplace l'ancien sélecteur à choix
+  // unique, pour que le plan puisse périodiser autour de PLUSIEURS objectifs
+  // de la saison (voir checkGoalTapering/training-plan-types.ts). Tous les
+  // objectifs à venir sont pré-sélectionnés par défaut dès qu'ils se
+  // chargent — "planifier sa saison complète" plutôt qu'un objectif isolé —
+  // l'athlète peut ensuite décocher un objectif devenu caduc sans le
+  // supprimer de sa mémoire coach.
+  const [selectedGoalIds, setSelectedGoalIds] = useState<Set<string>>(new Set())
+  const goalSelectionInitRef = useRef(false)
+  useEffect(() => {
+    if (goalSelectionInitRef.current || upcoming.length === 0) return
+    goalSelectionInitRef.current = true
+    setSelectedGoalIds(new Set(upcoming.map((g) => g.id)))
+  }, [upcoming])
+  const toggleGoalSelection = (id: string) => {
+    setSelectedGoalIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const [weeklyAvailability, setWeeklyAvailability] = useState<number[]>(DEFAULT_WEEKLY_AVAILABILITY)
   const weeklyMinutes = weeklyAvailability.reduce((sum, m) => sum + m, 0)
   const [includeStrength, setIncludeStrength] = useState(false)
@@ -104,9 +132,9 @@ export function PlanTab() {
   }, [trainingPrefs.data])
 
   const handleGenerate = async () => {
-    const goal = upcoming.find((g) => g.id === selectedGoalId)
-    if (!goal) return
-    const ok = await generate(goal, weeklyMinutes, { include: includeStrength, weeklyMinutes: strengthMinutes })
+    const selectedDatedGoals = upcoming.filter((g) => selectedGoalIds.has(g.id))
+    if (selectedDatedGoals.length === 0) return
+    const ok = await generate([...selectedDatedGoals, ...qualityGoals], weeklyMinutes, { include: includeStrength, weeklyMinutes: strengthMinutes })
     if (ok) setShowNewPlanForm(false)
   }
 
@@ -209,17 +237,33 @@ export function PlanTab() {
         ) : (
           <>
             <div className="space-y-2">
-              <Label>Objectif</Label>
-              <Select value={selectedGoalId} onValueChange={setSelectedGoalId}>
-                <SelectTrigger><SelectValue placeholder="Choisir un objectif" /></SelectTrigger>
-                <SelectContent>
-                  {upcoming.map((g) => (
-                    <SelectItem key={g.id} value={g.id}>
-                      {g.eventName} — {format(new Date(`${g.eventDate}T00:00:00`), 'dd MMM yyyy', { locale: fr })}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label>Objectifs datés à inclure dans ce plan</Label>
+              <div className="space-y-2">
+                {upcoming.map((g) => (
+                  <div key={g.id} className="flex items-center gap-2">
+                    <Checkbox
+                      id={`goal-${g.id}`}
+                      checked={selectedGoalIds.has(g.id)}
+                      onCheckedChange={() => toggleGoalSelection(g.id)}
+                    />
+                    <Label htmlFor={`goal-${g.id}`} className="font-normal cursor-pointer flex-1 flex items-center gap-2 flex-wrap">
+                      <span>{g.eventName} — {format(new Date(`${g.eventDate}T00:00:00`), 'dd MMM yyyy', { locale: fr })}</span>
+                      <Badge variant="outline" className="text-xs">{GOAL_KIND_LABELS[resolvedGoalKind(g)]}</Badge>
+                    </Label>
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Le plan couvrira jusqu&apos;au plus lointain objectif sélectionné (plafonné à ~6 mois) — l&apos;IA
+                affûte avant chacun plutôt qu&apos;un seul pic en fin de plan.
+              </p>
+              {qualityGoals.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {qualityGoals.length} objectif{qualityGoals.length > 1 ? 's' : ''} de qualité (
+                  {qualityGoals.map((g) => QUALITY_FOCUS_LABELS[g.qualityFocus ?? 'vo2max']).join(', ')}) influenceront aussi
+                  le contenu du plan en continu.
+                </p>
+              )}
             </div>
             <div className="p-3 rounded-xl bg-muted/50 border border-border/50 flex items-center justify-between gap-3 flex-wrap">
               <p className="text-xs text-muted-foreground">
@@ -255,7 +299,7 @@ export function PlanTab() {
               )}
             </div>
             <div className="flex gap-2">
-              <Button onClick={handleGenerate} disabled={isGenerating || !selectedGoalId} className="gap-2">
+              <Button onClick={handleGenerate} disabled={isGenerating || selectedGoalIds.size === 0} className="gap-2">
                 {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
                 Générer le plan
               </Button>
