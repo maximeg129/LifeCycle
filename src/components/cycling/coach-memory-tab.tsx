@@ -12,11 +12,12 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Trash2, Pencil, CheckCircle2, Loader2, BrainCircuit, Link as LinkIcon, Mountain, Ruler } from 'lucide-react'
+import { Trash2, Pencil, CheckCircle2, Loader2, BrainCircuit, Link as LinkIcon, Mountain, Ruler, Sparkles } from 'lucide-react'
 import { format } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { useCoachMemory } from './use-coach-memory'
 import { useKJBudget } from './use-kj-budget'
+import { useResearchGoalLink } from './use-research-goal-link'
 import { AddInjuryDialog } from './add-injury-dialog'
 import { AddCoachGoalDialog } from './add-coach-goal-dialog'
 import { EditCoachGoalDialog } from './edit-coach-goal-dialog'
@@ -224,6 +225,7 @@ function GoalsPanel() {
   const db = useFirestore()
   const memory = useCoachMemory()
   const [editingGoal, setEditingGoal] = useState<(CoachGoal & { id: string }) | null>(null)
+  const { research, researchingId } = useResearchGoalLink()
 
   const remove = async (id: string) => {
     if (!user || !db) return
@@ -264,9 +266,32 @@ function GoalsPanel() {
                 )}
                 {g.targetOutcome && <p className="text-sm mt-1">{g.targetOutcome}</p>}
                 {g.externalUrl && (
-                  <a href={g.externalUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary flex items-center gap-1 mt-1 hover:underline">
-                    <LinkIcon className="w-3 h-3" /> Voir le site
-                  </a>
+                  <div className="flex items-center gap-3 mt-1 flex-wrap">
+                    <a href={g.externalUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary flex items-center gap-1 hover:underline">
+                      <LinkIcon className="w-3 h-3" /> Voir le site
+                    </a>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-xs text-primary"
+                      disabled={researchingId === g.id}
+                      onClick={() => research(g)}
+                    >
+                      {researchingId === g.id ? (
+                        <><Loader2 className="w-3 h-3 mr-1 animate-spin" /> Analyse en cours…</>
+                      ) : (
+                        <><Sparkles className="w-3 h-3 mr-1" /> {g.researchSummary ? 'Ré-analyser le lien' : 'Analyser le lien'}</>
+                      )}
+                    </Button>
+                  </div>
+                )}
+                {g.researchSummary && (
+                  <div className="mt-2 p-2 rounded-md bg-primary/5 border border-primary/20 text-xs space-y-1">
+                    <p className="flex items-center gap-1 text-primary font-medium">
+                      <Sparkles className="w-3 h-3" /> Recherche IA{g.researchedAt ? ` · ${format(new Date(`${g.researchedAt}T00:00:00`), 'dd MMM yyyy', { locale: fr })}` : ''}
+                    </p>
+                    <p className="text-muted-foreground">{g.researchSummary}</p>
+                  </div>
                 )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
