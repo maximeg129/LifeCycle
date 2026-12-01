@@ -53,6 +53,7 @@ import {
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import { buildWorkoutEventPayload } from './daily-workout-types'
 import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
+import { notifyPlanReady } from './notify-plan-ready'
 import type { CoachReason } from '@/ai/coach/outputContract'
 import { useActivities } from '@/hooks/use-intervals'
 import { describeActionDispatchError } from '@/lib/utils'
@@ -320,6 +321,16 @@ export function useTrainingPlan() {
       }
 
       toast({ title: 'Plan généré', description: `${output.planName} — ${weekCount} semaines` })
+      // Phase D — "l'utilisateur demande une nouvelle génération du plan...
+      // et envoie (pour l'instant un email) lorsque le nouveau plan est
+      // disponible." Best-effort, jamais attendu — voir notify-plan-ready.ts.
+      void notifyPlanReady(
+        user,
+        'Votre plan LifeCycle est prêt',
+        `${output.planName} a été généré — ${weekCount} semaines, du ${today} au ${weeks[weeks.length - 1]?.endDate ?? latestDate}.\n\n` +
+          `Prochain objectif : ${primaryGoal.eventName} le ${goalAnchorDate(primaryGoal)}.\n\n` +
+          `Ouvrez LifeCycle Pro pour consulter le détail du plan.`
+      )
       return true
     } catch (e) {
       toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: describeActionDispatchError(e) })

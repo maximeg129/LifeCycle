@@ -13,8 +13,10 @@ import { format, subDays } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { cn } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
+import { useUser } from '@/firebase'
 import { useAthlete, useFitnessChart } from '@/hooks/use-intervals'
 import { useTrainingPlan } from './use-training-plan'
+import { notifyPlanReady } from './notify-plan-ready'
 import { useTrainingPreferences } from './use-training-preferences'
 import { useGovernor } from './use-governor'
 import { currentPlanWeek, computePlanProgress, PHASE_LABELS, PHASE_BADGE_CLASS } from './training-plan-types'
@@ -66,6 +68,7 @@ export function PlanTab() {
     getSessionCompletion, sendSessionToIntervals, sendingSessionKey, canSendToIntervals,
     recalibrateNow, isRecalibrating, activities, athleteFtp,
   } = useTrainingPlan()
+  const { user } = useUser()
   const today = format(new Date(), 'yyyy-MM-dd')
   const upcoming = upcomingGoals(goals, today)
   // Objectifs de qualité (VO2max/grimpeur/sprinteur...) — chantier "Gestion
@@ -156,6 +159,23 @@ export function PlanTab() {
       const ok = await generateWeekSessions(week)
       if (ok) {
         toast({ title: 'Disponibilité mise à jour', description: 'Les séances de la semaine ont été recalculées avec cette nouvelle disponibilité.' })
+        // Phase D (chantier "Gestion du plan — objectifs multi-saison") —
+        // même "validation explicite → régénération → email" que la
+        // création/édition d'un plan (use-training-plan.ts) ; jamais pour
+        // la branche else ci-dessous (aucune régénération réelle à y
+        // signaler). Best-effort, jamais attendu.
+        if (user) {
+          // `next` (pas `weeklyMinutes`, l'état local pas encore répercuté
+          // dans CE rendu — setWeeklyAvailability(next) ci-dessus est
+          // asynchrone) pour citer la VRAIE nouvelle disponibilité validée.
+          const nextTotal = next.reduce((sum, m) => sum + m, 0)
+          void notifyPlanReady(
+            user,
+            'Votre plan LifeCycle a été mis à jour',
+            `La semaine en cours a été recalculée avec votre nouvelle disponibilité (${formatDayMinutes(nextTotal)}/semaine).\n\n` +
+              `Ouvrez LifeCycle Pro pour consulter le détail.`
+          )
+        }
       }
     } else {
       toast({ title: 'Disponibilité mise à jour' })

@@ -5183,6 +5183,83 @@ objectifs (le modèle respecte-t-il bien la règle "un pic par objectif" en prat
 garde-fou déterministe qui ne vérifie qu'un minimum) est invérifiable sans `ANTHROPIC_API_KEY` — à
 confirmer par l'utilisateur à la prochaine génération réelle d'un plan avec plusieurs objectifs.
 
+### Phase D — Email "le nouveau plan est disponible" (livrée)
+
+Retour utilisateur (chantier "Gestion du plan — objectifs multi-saison", voir Phases A-C ci-dessus) :
+"A chaque changement, par une validation, l'utilisateur demande une nouvelle génération du plan,
+l'IA travaille en profondeur ces changements et envoie (pour l'instant un email) à l'utilisateur
+lorsque le nouveau plan est disponible." Diagnostic avant code : "modifier le plan à tout moment"
+avec "une validation" existait en réalité déjà en substance — le bouton "Nouveau plan" (toujours
+visible quand un plan est actif, voir `plan-tab.tsx`) ouvre le MÊME formulaire multi-objectifs que
+Phase C, pré-sélectionne les objectifs déjà retenus, et son bouton "Générer le plan" EST la
+validation explicite qui déclenche une vraie régénération IA ; le dialogue "Disponibilité" a, lui
+aussi, déjà son propre bouton "Valider" qui régénère réellement le contenu de la semaine en cours
+(`generateWeekSessions`). La seule pièce manquante pour satisfaire la demande au complet : "envoie
+un email lorsque le nouveau plan est disponible" — jamais construit jusqu'ici, aucune infra email
+dans l'app (seuls les emails Firebase Auth natifs — reset de mot de passe — existaient).
+
+**Fournisseur retenu dès le cadrage du chantier (`AskUserQuestion`, avant la Phase A) : Resend.**
+Package `resend` ajouté aux dépendances.
+
+**`src/lib/email-notifications.ts`** (nouveau, fichier plain — jamais `'use server'`, voir "Un
+fichier 'use server' ne peut exporter QUE des fonctions async") — `sendPlanEmail(to, {subject,
+body})` appelle l'API Resend (texte brut, pas de template HTML — "pour l'instant un email" pris au
+sérieux : un canal minimal plutôt qu'un vrai système de notifications transactionnelles, à faire
+évoluer si le besoin se confirme à l'usage). `FROM_ADDRESS` réutilise `pelotonadvisor.com`, déjà
+l'adresse de contact établie pour cette app (voir "Page `/privacy`" plus haut) — nécessite un
+domaine VÉRIFIÉ dans Resend avant de fonctionner réellement, geste opérationnel pour l'utilisateur
+non faisable depuis ce sandbox. Lève une erreur si `RESEND_API_KEY` est absente ou si Resend refuse
+l'envoi — volontairement : c'est l'appelant (la route) qui porte la discipline best-effort via son
+propre `try/catch`, même répartition déjà en place pour `sendPushNotification`/`/api/notifications/
+send`.
+
+**`/api/notifications/email`** (nouvelle route, miroir exact de `/api/notifications/send` —
+notification push, chantier B3) — même garde de sécurité : vérifie le jeton Firebase Auth du client
+appelant via `adminAuth().verifyIdToken()` et envoie TOUJOURS à l'email porté par CE jeton
+(`decoded.email`), jamais une adresse prise dans le corps de la requête — sans cette garde,
+n'importe qui connaissant un idToken valide (le sien) pourrait faire pointer l'envoi vers l'adresse
+de son choix. Best-effort par construction : toute erreur (clé absente, domaine non vérifié, quota)
+redescend en `200` avec un simple `console.error`, jamais une erreur bruyante pour un appel que le
+client traite déjà comme fire-and-forget.
+
+**`notify-plan-ready.ts`** (nouveau, `src/components/cycling/`) — `notifyPlanReady(user, subject,
+body)`, miroir client exact de `notifyAnalysisReady` (chantier B3, `use-strength-session-analysis.ts`)
+: récupère le jeton via `user.getIdToken()`, poste vers la route ci-dessus, avale toute erreur (jamais
+attendu par l'appelant — le plan est déjà persisté avant cet appel). Appelé aux DEUX points de
+"validation explicite → régénération IA réelle" identifiés dans le diagnostic ci-dessus :
+- **`generate()`** (`use-training-plan.ts`) — après la création/régénération complète d'un plan
+  (nouveau plan OU objectifs modifiés via "Nouveau plan", Phase C), citant le nom du plan, sa durée,
+  et le prochain objectif.
+- **`handleValidateAvailability`** (`plan-tab.tsx`) — après la validation du dialogue
+  "Disponibilité", UNIQUEMENT dans la branche où `generateWeekSessions(week)` a réellement régénéré
+  le contenu de la semaine (jamais dans la branche "aucun plan actif", où rien n'a été régénéré).
+  ⚠️ Cite la disponibilité `next` (le paramètre du callback), pas l'état local `weeklyAvailability` —
+  celui-ci n'a pas encore été répercuté dans CE rendu au moment de l'appel (`setWeeklyAvailability`
+  est asynchrone), citer l'ancien total aurait affiché une disponibilité déjà obsolète.
+
+**Portée volontairement limitée, consciemment différée** — la recalibration automatique/à la
+demande (`recalibrateNow`) n'envoie PAS cet email : elle a déjà son propre toast, reste un
+ajustement plus léger (elle ne touche que les semaines restantes, jamais une régénération complète)
+que la "nouvelle génération" décrite dans la demande, et tourne aussi silencieusement en automatique
+— lui ajouter un email aurait pu en spammer un à chaque ouverture de l'onglet Plan. Les outils
+Stella (`recalibrate_plan`, `set_weekly_availability`) n'envoient pas cet email non plus, pour la
+même raison (le premier passe par la même recalibration légère ; le second n'écrit qu'une
+préférence, sans régénération immédiate — voir son propre commentaire de fichier).
+
+**`apphosting.yaml`** — `RESEND_API_KEY` ajoutée, **commentée** (même piège déjà documenté pour
+`INTERVALS_OAUTH_CLIENT_ID`/`INTERVALS_WEBHOOK_SECRET` : le déploiement échoue tant que le secret
+Secret Manager correspondant n'existe pas) — à décommenter une fois l'utilisateur ayant créé un
+compte Resend, vérifié un domaine d'expédition, et exécuté `firebase apphosting:secrets:set
+resend-api-key` + accordé l'accès à ce backend (même geste opérationnel que pour Strava/Intervals
+OAuth, non faisable depuis ce sandbox — aucun accès `firebase`/`gcloud` ici).
+
+Aucun nouveau test (orchestration réseau/Admin SDK pure, aucune logique pure à isoler — même
+discipline que les autres routes serveur de ce fichier) — 1039/1039 tests inchangés, tsc/eslint/
+build clean (`/api/notifications/email` apparaît dans la sortie de `next build` comme nouvelle
+route, 38 routes au total). **Non vérifié à l'écran NI en conditions réelles** — invérifiable sans
+`RESEND_API_KEY`/domaine vérifié (absents de ce sandbox) et sans accès à un vrai compte Firebase
+Auth avec email ; à confirmer par l'utilisateur une fois le secret Resend configuré en prod.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

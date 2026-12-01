@@ -52,6 +52,21 @@ env:
     secret: intervals-webhook-secret
     availability:
       - RUNTIME
+  # Email "le nouveau plan est disponible" (chantier "Gestion du plan —
+  # objectifs multi-saison", Phase D, voir CLAUDE.md) — clé API Resend
+  # (resend.com), à créer par l'utilisateur sur son propre compte Resend
+  # ET avec un domaine d'expédition vérifié (voir src/lib/email-
+  # notifications.ts, FROM_ADDRESS) avant que l'envoi fonctionne réellement
+  # en prod. Lue uniquement au runtime, dans src/app/api/notifications/
+  # email/route.ts — ⚠️ commentée tant que le secret Secret Manager
+  # n'existe pas (le déploiement échoue sinon, même piège déjà documenté
+  # pour INTERVALS_OAUTH_*/INTERVALS_WEBHOOK_SECRET ci-dessus) : décommenter
+  # une fois `firebase apphosting:secrets:set resend-api-key` fait et l'accès
+  # accordé à ce backend.
+  # - variable: RESEND_API_KEY
+  #   secret: resend-api-key
+  #   availability:
+  #     - RUNTIME
   # Notifications push (chantier "repenser planification/séances/feedback",
   # voir CLAUDE.md) — la clé PUBLIQUE "Web Push certificate" générée dans
   # Firebase Console → Project Settings → Cloud Messaging → Web
