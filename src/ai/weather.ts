@@ -118,3 +118,129 @@ export function isSevereWeather(forecast: WeatherForecast, windLimitKmh: number 
   if (forecast.windSpeedKmh >= windLimitKmh) return true
   return forecast.weatherCode != null && SEVERE_WEATHER_CODES.has(forecast.weatherCode)
 }
+
+// ── Prévision réelle sur plusieurs jours — ajustement quotidien de la
+// fenêtre glissante (chantier "plan préparé d'avance + ajustement
+// quotidien", voir training-plan-types.ts/rolling-window-adjustment-flow.ts)
+// ────────────────────────────────────────────────────────────────────────
+//
+// `fetchWeatherForecast` ne donne qu'UN point dans le temps par appel —
+// refaire 7 appels (un par jour de la fenêtre glissante) géocoderait le
+// même lieu 7 fois pour rien. Open-Meteo renvoie déjà jusqu'à 14 jours
+// d'horaire en UN seul appel ; il suffit de regrouper ces heures par jour.
+
+export interface DailyWeatherForecast {
+  date: string // yyyy-MM-dd
+  temperatureCelsius: number
+  windSpeedKmh: number
+  conditions: string
+  weatherCode?: number
+}
+
+/**
+ * Sévérité décroissante (index 0 = le plus sévère) — même liste que
+ * SEVERE_WEATHER_CODES pour la moitié haute, complétée pour départager
+ * N'IMPORTE QUELLE paire de codes rencontrés sur une même journée.
+ * Convention produit, pas une échelle météorologique officielle — juste un
+ * ordre déterministe pour "quel code représente le mieux cette journée".
+ */
+const CODE_SEVERITY_ORDER = [99, 96, 95, 82, 75, 65, 81, 73, 63, 80, 71, 61, 55, 53, 51, 48, 45, 3, 2, 1, 0]
+function codeSeverityRank(code: number): number {
+  const i = CODE_SEVERITY_ORDER.indexOf(code)
+  return i === -1 ? CODE_SEVERITY_ORDER.length : i
+}
+
+/**
+ * Réduit un flux Open-Meteo horaire (déjà fetché, un seul appel pour
+ * TOUTES les dates) à un résumé par jour — pure, testée séparément de
+ * l'orchestration réseau de fetchWeatherForecastDays ci-dessous.
+ * Température = l'heure la plus proche de midi (représentative de la
+ * journée) ; vent = le MAX horaire du jour (jamais seulement midi — un jour
+ * calme à midi peut être très venteux le matin/soir, et c'est le pire
+ * moment qui doit dicter une bascule home trainer) ; code météo = le PLUS
+ * SÉVÈRE de la journée (même raisonnement — une pluie forte en fin de
+ * journée ne doit jamais être masquée par un ciel dégagé à midi). Une date
+ * demandée absente du flux (hors de la fenêtre forecast_days, ou aucune
+ * heure trouvée) est simplement omise du résultat — jamais une entrée
+ * inventée.
+ */
+export function summarizeHourlyByDate(
+  times: string[],
+  temperatures: number[],
+  windSpeeds: number[],
+  weatherCodes: number[],
+  dateIsos: string[]
+): DailyWeatherForecast[] {
+  const results: DailyWeatherForecast[] = []
+  for (const date of dateIsos) {
+    const indexes = times.map((t, i) => (t.startsWith(date) ? i : -1)).filter((i) => i !== -1)
+    if (indexes.length === 0) continue
+
+    let noonIndex = indexes[0]
+    let bestNoonDiff = Infinity
+    for (const i of indexes) {
+      const hour = Number(times[i].slice(11, 13))
+      const diff = Math.abs(hour - 12)
+      if (diff < bestNoonDiff) {
+        bestNoonDiff = diff
+        noonIndex = i
+      }
+    }
+
+    const maxWind = Math.max(...indexes.map((i) => windSpeeds[i]))
+    const worstCode = indexes.map((i) => weatherCodes[i]).sort((a, b) => codeSeverityRank(a) - codeSeverityRank(b))[0]
+
+    results.push({
+      date,
+      temperatureCelsius: temperatures[noonIndex],
+      windSpeedKmh: maxWind,
+      conditions: WEATHER_CODES[worstCode] || 'Conditions variables',
+      weatherCode: worstCode,
+    })
+  }
+  return results
+}
+
+/**
+ * Prévision réelle PAR JOUR pour jusqu'à 7-14 dates (la limite
+ * forecast_days d'Open-Meteo) — UN SEUL géocodage + UN SEUL appel horaire,
+ * partagés par toutes les dates plutôt qu'un aller-retour réseau par jour.
+ * Ne lève jamais — un lieu introuvable ou un échec réseau renvoie un
+ * tableau vide (jamais une météo inventée) ; l'appelant traite alors ça
+ * comme "pas de signal météo" plutôt que comme une erreur bloquante.
+ */
+export async function fetchWeatherForecastDays(location: string, dateIsos: string[]): Promise<DailyWeatherForecast[]> {
+  try {
+    let lat: number, lon: number
+
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=fr&format=json`
+    const geoRes = await fetch(geoUrl)
+    const geoData = await geoRes.json()
+
+    if (!geoData.results || geoData.results.length === 0) {
+      const coords = location.split(',').map((c: string) => parseFloat(c.trim()))
+      if (coords.length === 2 && !isNaN(coords[0])) {
+        [lat, lon] = coords
+      } else {
+        return []
+      }
+    } else {
+      lat = geoData.results[0].latitude
+      lon = geoData.results[0].longitude
+    }
+
+    const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,weathercode,windspeed_10m&forecast_days=14`
+    const weatherRes = await fetch(forecastUrl)
+    const weatherData = await weatherRes.json()
+
+    return summarizeHourlyByDate(
+      weatherData.hourly.time,
+      weatherData.hourly.temperature_2m,
+      weatherData.hourly.windspeed_10m,
+      weatherData.hourly.weathercode,
+      dateIsos
+    )
+  } catch {
+    return []
+  }
+}

@@ -21,6 +21,17 @@ import { FirestorePermissionError } from '@/firebase/errors'
 export interface WeatherPreferencesDoc {
   /** km/h — absent tant que l'athlète n'a jamais réglé ce champ, auquel cas SEVERE_WIND_THRESHOLD_KMH (ai/weather.ts) reste le défaut appliqué côté flow. */
   windLimitKmh?: number
+  /**
+   * Lieu habituel (ville/adresse) — signal nécessaire à l'ajustement
+   * quotidien de la fenêtre glissante (rolling-window-adjustment-flow.ts) :
+   * aucun lieu persisté n'existait nulle part dans l'app avant ce champ
+   * (seulement un lieu ad hoc par sortie dans "Aujourd'hui", voir
+   * `ride.location`) — sans lui, ce mécanisme n'a aucune météo réelle à
+   * citer et saute silencieusement ce signal plutôt que d'en inventer un.
+   * Absent = l'athlète n'a jamais renseigné ce réglage, jamais un lieu
+   * deviné.
+   */
+  homeLocation?: string
   updatedAt?: unknown
 }
 

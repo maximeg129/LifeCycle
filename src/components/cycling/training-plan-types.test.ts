@@ -35,6 +35,9 @@ import {
   summarizeWeekStripLoad,
   buildGoalSnapshots,
   checkGoalTapering,
+  goalsWithinWindow,
+  buildRollingAdjustmentContext,
+  applyRollingWindowAdjustments,
   type PlanWeekContent,
   type PlanWeek,
   type PlanWeekAdjustment,
@@ -47,6 +50,8 @@ import {
   type WeeklyAdherence,
   type RollingDay,
 } from './training-plan-types'
+import type { CoachGoal } from './coach-memory-types'
+import type { RollingWindowAdjustmentEntry } from '@/ai/flows/rolling-window-adjustment-flow'
 
 describe('clampWeeklyMinutes', () => {
   it('passes through a value already in range', () => {
@@ -830,7 +835,7 @@ describe('weekdayAvailabilityForDate', () => {
 })
 
 describe('recalibrateRollingWindow', () => {
-  const week: PlanWeekSkeleton = { weekNumber: 2, startDate: '2026-09-14', endDate: '2026-09-20' } // Lun 14 -> Dim 20
+  const week: PlanWeek = { weekNumber: 2, startDate: '2026-09-14', endDate: '2026-09-20', phase: 'base', focus: 'Endurance', targetWeeklyMinutes: 300 } // Lun 14 -> Dim 20
   const session = (title: string, durationMinutes: number, date: string) =>
     ({ title, durationMinutes, date } as unknown as PlanWeekSessionWithValidation)
 
@@ -878,7 +883,7 @@ describe('recalibrateRollingWindow', () => {
 
   it('leaves a week entirely outside the rolling window untouched — absent from updatedSessionsByWeek', () => {
     const todayIso = '2026-09-16'
-    const pastWeek: PlanWeekSkeleton = { weekNumber: 1, startDate: '2026-09-07', endDate: '2026-09-13' }
+    const pastWeek: PlanWeek = { weekNumber: 1, startDate: '2026-09-07', endDate: '2026-09-13', phase: 'base', focus: 'Endurance', targetWeeklyMinutes: 300 }
     const sessions = [session('Semaine passée', 60, '2026-09-09')]
     const input: RollingWeekInput = { week: pastWeek, sessions, completionStatuses: ['missed'] }
     const availability: WeekdayAvailabilityMinutes = [60, 60, 60, 60, 60, 60, 60]
@@ -906,6 +911,161 @@ describe('recalibrateRollingWindow', () => {
     const { updatedSessionsByWeek, moves } = recalibrateRollingWindow([input], availability, todayIso)
     expect(moves).toEqual([])
     expect(updatedSessionsByWeek.size).toBe(0)
+  })
+})
+
+describe('goalsWithinWindow', () => {
+  const goal = (kind: CoachGoal['kind'], eventDate?: string): CoachGoal => ({ kind, eventDate } as CoachGoal)
+  const windowDates = rollingWindowDates('2026-09-16') // 2026-09-16 .. 2026-09-22
+
+  it('includes a dated goal whose anchor date falls inside the window', () => {
+    const g = goal('race', '2026-09-18')
+    expect(goalsWithinWindow([g], windowDates)).toEqual([g])
+  })
+
+  it('excludes a dated goal whose anchor date falls outside the window', () => {
+    expect(goalsWithinWindow([goal('race', '2026-10-01')], windowDates)).toEqual([])
+  })
+
+  it('never includes a quality-focus goal — goalAnchorDate is null for it, regardless of any date', () => {
+    expect(goalsWithinWindow([goal('quality')], windowDates)).toEqual([])
+  })
+})
+
+describe('buildRollingAdjustmentContext', () => {
+  const week: PlanWeek = { weekNumber: 2, startDate: '2026-09-14', endDate: '2026-09-20', phase: 'build', focus: 'Seuil', targetWeeklyMinutes: 300 }
+  const cyclingSession = (title: string, date: string, overrides: Partial<PlanWeekSessionWithValidation> = {}) =>
+    ({
+      sessionKind: 'cycling',
+      title,
+      sportType: 'Ride',
+      durationMinutes: 60,
+      intensityLabel: 'Seuil',
+      structuredWorkout: 'Warm up\n- 10min 55%\nMain\n- 20min 90%',
+      date,
+      ...overrides,
+    } as unknown as PlanWeekSessionWithValidation)
+  const strengthSession = (title: string, date: string) =>
+    ({ sessionKind: 'strength', title, sportType: 'Strength', durationMinutes: 45, intensityLabel: 'Force', date } as unknown as PlanWeekSessionWithValidation)
+
+  it('turns an upcoming cycling session with a structured workout into a candidate', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16')]
+    const { candidates, fixed } = buildRollingAdjustmentContext([{ week, sessions, completionStatuses: ['upcoming'] }], '2026-09-16')
+    expect(fixed).toEqual([])
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]).toMatchObject({ weekNumber: 2, sessionIndex: 0, title: 'Seuil', weekPhase: 'build', weekFocus: 'Seuil' })
+  })
+
+  it('treats a done or missed cycling session as fixed, never a candidate', () => {
+    const sessions = [cyclingSession('Faite', '2026-09-16'), cyclingSession('Manquée', '2026-09-17')]
+    const { candidates, fixed } = buildRollingAdjustmentContext([{ week, sessions, completionStatuses: ['done', 'missed'] }], '2026-09-16')
+    expect(candidates).toEqual([])
+    expect(fixed.map((f) => f.reason)).toEqual(['déjà réalisée', 'manquée'])
+  })
+
+  it('treats a strength session as fixed regardless of its status, never a candidate', () => {
+    const sessions = [strengthSession('Muscu', '2026-09-16')]
+    const { candidates, fixed } = buildRollingAdjustmentContext([{ week, sessions, completionStatuses: ['upcoming'] }], '2026-09-16')
+    expect(candidates).toEqual([])
+    expect(fixed).toEqual([{ date: '2026-09-16', title: 'Muscu', durationMinutes: 45, reason: 'séance de musculation déjà prévue (hors scope de cet ajustement)' }])
+  })
+
+  it('excludes a session dated outside the rolling 7-day window entirely — neither candidate nor fixed', () => {
+    const sessions = [cyclingSession('Trop loin', '2026-10-01')]
+    const { candidates, fixed } = buildRollingAdjustmentContext([{ week, sessions, completionStatuses: ['upcoming'] }], '2026-09-16')
+    expect(candidates).toEqual([])
+    expect(fixed).toEqual([])
+  })
+
+  it('excludes an upcoming cycling session with no structured workout — nothing exploitable to adjust', () => {
+    const sessions = [cyclingSession('Sans script', '2026-09-16', { structuredWorkout: undefined })]
+    const { candidates, fixed } = buildRollingAdjustmentContext([{ week, sessions, completionStatuses: ['upcoming'] }], '2026-09-16')
+    expect(candidates).toEqual([])
+    expect(fixed).toEqual([])
+  })
+})
+
+describe('applyRollingWindowAdjustments', () => {
+  const week: PlanWeek = { weekNumber: 2, startDate: '2026-09-14', endDate: '2026-09-20', phase: 'build', focus: 'Seuil', targetWeeklyMinutes: 300 }
+  const cyclingSession = (title: string, date: string) =>
+    ({ sessionKind: 'cycling', title, sportType: 'Ride', durationMinutes: 60, intensityLabel: 'Seuil', structuredWorkout: 'Main\n- 20min 90%', date } as unknown as PlanWeekSessionWithValidation)
+  const entry = (overrides: Partial<RollingWindowAdjustmentEntry>): RollingWindowAdjustmentEntry => ({
+    weekNumber: 2,
+    sessionIndex: 0,
+    changed: true,
+    newDate: '2026-09-16',
+    title: 'Seuil ajusté',
+    durationMinutes: 60,
+    intensityLabel: 'Seuil',
+    rationale: 'Récupération favorable.',
+    structuredWorkout: 'Main\n- 20min 92%',
+    ...overrides,
+  })
+
+  it('ignores an entry with changed: false — the session stays untouched', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16')]
+    const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming'] }],
+      [entry({ changed: false })],
+      '2026-09-16'
+    )
+    expect(updatedSessionsByWeek.size).toBe(0)
+    expect(applied).toEqual([])
+  })
+
+  it('clamps a newDate outside the session\'s own week back into its bounds', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16')]
+    const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming'] }],
+      [entry({ newDate: '2026-09-25' })], // bien après endDate (2026-09-20)
+      '2026-09-16'
+    )
+    expect(applied[0].toDate).toBe('2026-09-20')
+    expect(updatedSessionsByWeek.get(2)?.[0].date).toBe('2026-09-20')
+  })
+
+  it('falls back to today when the model proposes a date before today', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16')]
+    const { applied } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming'] }],
+      [entry({ newDate: '2026-09-14' })], // avant todayIso
+      '2026-09-16'
+    )
+    expect(applied[0].toDate).toBe('2026-09-16')
+  })
+
+  it('falls back to the original date on a collision with another session already on the target date — content still updates', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16'), cyclingSession('Autre séance', '2026-09-18')]
+    const { applied, updatedSessionsByWeek } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming', 'upcoming'] }],
+      [entry({ sessionIndex: 0, newDate: '2026-09-18' })], // déjà occupé par l'autre séance
+      '2026-09-16'
+    )
+    expect(applied[0]).toMatchObject({ fromDate: '2026-09-16', toDate: '2026-09-16', contentChanged: true })
+    expect(updatedSessionsByWeek.get(2)?.[0].structuredWorkout).toBe('Main\n- 20min 92%')
+  })
+
+  it('ignores an entry whose (weekNumber, sessionIndex) does not reference a real upcoming cycling candidate (e.g. a fixed/strength session cited by mistake)', () => {
+    const sessions = [{ sessionKind: 'strength', title: 'Muscu', durationMinutes: 45, date: '2026-09-16' } as unknown as PlanWeekSessionWithValidation]
+    const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming'] }],
+      [entry({ sessionIndex: 0 })],
+      '2026-09-16'
+    )
+    expect(updatedSessionsByWeek.size).toBe(0)
+    expect(applied).toEqual([])
+  })
+
+  it('produces no updatedSessionsByWeek entry and no applied line for a week whose only entries become no-ops after reclamping', () => {
+    const sessions = [cyclingSession('Seuil', '2026-09-16')]
+    const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(
+      [{ week, sessions, completionStatuses: ['upcoming'] }],
+      // Même date, même contenu que l'original — rien ne change réellement.
+      [entry({ newDate: '2026-09-16', durationMinutes: 60, intensityLabel: 'Seuil', structuredWorkout: 'Main\n- 20min 90%' })],
+      '2026-09-16'
+    )
+    expect(updatedSessionsByWeek.size).toBe(0)
+    expect(applied).toEqual([])
   })
 })
 

@@ -26,6 +26,7 @@ import { fitCriticalPower } from '@/domain/cycling/metrics/criticalPower'
 import { trainingPlanGeneration } from '@/ai/flows/training-plan-generation-flow'
 import type { PlanWeekSession } from '@/ai/flows/plan-week-sessions-flow'
 import { adjustSessionLocation } from '@/ai/flows/adjust-session-location-flow'
+import { adjustRollingWindow } from '@/ai/flows/rolling-window-adjustment-flow'
 import {
   clampWeeklyMinutes,
   clampPlanWeeks,
@@ -41,6 +42,10 @@ import {
   matchSessionCompletion,
   planAutoRescheduleMoves,
   recalibrateRollingWindow,
+  rollingWindowDates,
+  goalsWithinWindow,
+  buildRollingAdjustmentContext,
+  applyRollingWindowAdjustments,
   withExerciseAdded,
   withExerciseSetsAdjusted,
   type PlanWeek,
@@ -51,7 +56,7 @@ import {
   type WeekdayAvailabilityMinutes,
 } from './training-plan-types'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
-import { buildWorkoutEventPayload } from './daily-workout-types'
+import { buildWorkoutEventPayload, summarizeRecentSessions, signalToTrendLabel } from './daily-workout-types'
 import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
 import { notifyPlanReady } from './notify-plan-ready'
 import type { CoachReason } from '@/ai/coach/outputContract'
@@ -60,6 +65,10 @@ import { describeActionDispatchError } from '@/lib/utils'
 import { useStrengthLogs } from './use-strength-logs'
 import { useGenerateWeekSessions } from './use-generate-week-sessions'
 import { useRecalibratePlan, type PlanRecalibrationEntry } from './use-recalibrate-plan'
+import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
+import { buildRecoveryNotes } from '@/components/lifestyle/lifestyle-types'
+import { useWeatherPreferences } from './use-weather-preferences'
+import { fetchWeatherForecastDays } from '@/ai/weather'
 
 interface IntervalsCredentialsDoc {
   intervalsAthleteId?: string
@@ -118,6 +127,15 @@ export interface TrainingPlanDoc {
    * créé avant cette phase.
    */
   goals?: PlanGoalSnapshot[]
+  /**
+   * yyyy-MM-dd — dernier jour où l'ajustement IA quotidien de la fenêtre
+   * glissante (voir l'effet "rollingWindowAdjustment" plus bas) a tourné,
+   * qu'il ait réellement changé quelque chose ou non. Posé même quand rien
+   * n'a changé ("changed: false" partout, ou aucun candidat ce jour-là) —
+   * sinon ce mécanisme redéclencherait un appel IA à chaque ouverture de
+   * l'onglet le même jour. Absent tant qu'il n'a jamais tourné.
+   */
+  lastRollingAdjustmentDate?: string
 }
 
 // PlanRecalibrationEntry est maintenant défini dans use-recalibrate-plan.ts
@@ -168,6 +186,13 @@ export function useTrainingPlan() {
   // feedback", pièce A) — voir l'effet plus bas, déclenché quand
   // weeklyAvailabilityMinutes change.
   const trainingPreferences = useTrainingPreferences()
+  // Signaux de l'ajustement IA quotidien de la fenêtre glissante (voir
+  // l'effet plus bas) — mêmes sources déjà utilisées par
+  // dailyWorkoutRecommendation (use-daily-workout.ts), aucune duplication
+  // de logique : récupération fusionnée auto-sync+manuelle, lieu habituel
+  // pour la météo réelle.
+  const lifestyle = useLifestyleData()
+  const weatherPrefs = useWeatherPreferences()
 
   // Intervals credentials — same direct-read pattern as use-daily-workout.ts
   // (IntervalsProvider deliberately doesn't expose the raw athleteId/apiKey).
@@ -650,6 +675,144 @@ export function useTrainingPlan() {
     // qui change à chaque snapshot Firestore même sans changement réel).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePlan?.id, activePlan?.weeks.length, trainingPreferences.data?.weeklyAvailabilityMinutes, trainingPreferences.isLoading, todayId, isLoadingPlan, planActivities.isLoading])
+
+  // ── Ajustement IA quotidien de la fenêtre glissante — chantier "plan
+  // préparé d'avance + ajustement quotidien" (voir training-plan-types.ts/
+  // rolling-window-adjustment-flow.ts pour le détail complet du mécanisme)
+  // ────────────────────────────────────────────────────────────────────────
+  //
+  // Retour utilisateur : "quotidiennement je veux que le plan ajuste les 7
+  // prochains jours d'exercice en fonction des données de santé collectées
+  // et de tout autre indicateur." Déclenché UNE FOIS PAR JOUR à l'ouverture
+  // de l'onglet (même discipline "automatique mais documenté" que les deux
+  // effets ci-dessus) — jamais au clic, jamais une deuxième fois le même
+  // jour : `lastRollingAdjustmentDate` est posé même quand rien n'a changé
+  // (candidats vides, échec, ou "changed: false" partout), sinon ce
+  // mécanisme redéclencherait un appel IA à chaque réouverture du même
+  // jour. Distinct de l'effet mécanique ci-dessus (bin-packing pur, jamais
+  // d'appel IA, déclenché par un changement de disponibilité) — les deux
+  // coexistent, celui-ci tourne en plus, une fois par jour.
+  const dailyAiAdjustmentRef = useRef(false)
+  useEffect(() => {
+    if (!user || !db || !activePlan || isLoadingPlan || planActivities.isLoading) return
+    if (lifestyle.isLoading || weatherPrefs.isLoading || memory.isLoading) return
+    if (activePlan.lastRollingAdjustmentDate === todayId) return
+    if (dailyAiAdjustmentRef.current) return
+
+    const weeksInput: RollingWeekInput[] = activePlan.weeks
+      .filter((w) => !!w.sampleSessions?.length)
+      .map((w) => ({
+        week: w,
+        sessions: w.sampleSessions!,
+        completionStatuses: w.sampleSessions!.map((s, i) => getSessionCompletion(w, s, i).status),
+      }))
+
+    dailyAiAdjustmentRef.current = true
+    void (async () => {
+      try {
+        const ref = doc(db, `users/${user.uid}/trainingPlans/${activePlan.id}`)
+        const markRanToday = async (extra: Record<string, unknown> = {}) => {
+          try {
+            await updateDoc(ref, { lastRollingAdjustmentDate: todayId, ...extra })
+          } catch {
+            errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'update', requestResourceData: { lastRollingAdjustmentDate: todayId, ...extra } }))
+          }
+        }
+
+        const { candidates, fixed } = buildRollingAdjustmentContext(weeksInput, todayId)
+        if (candidates.length === 0) {
+          // Rien à relire ce jour-là (aucune séance vélo pas-encore-
+          // réalisée dans la fenêtre) — jamais un appel IA pour rien, mais
+          // la date se pose quand même pour ne pas re-vérifier à chaque
+          // réouverture de cette même journée.
+          await markRanToday()
+          return
+        }
+
+        const windowDates = rollingWindowDates(todayId)
+        const goalsInWindow = goalsWithinWindow(memory.goals, windowDates).map((g) => {
+          const anchor = goalAnchorDate(g) as string
+          const daysUntil = Math.round((new Date(`${anchor}T00:00:00`).getTime() - new Date(`${todayId}T00:00:00`).getTime()) / 86_400_000)
+          return { eventName: g.eventName, kind: resolvedGoalKind(g), daysUntil, targetOutcome: g.targetOutcome }
+        })
+
+        // Lieu habituel (Réglages) — absent = pas de météo réelle, le flow
+        // raisonne alors sans ce signal plutôt que d'en inventer un.
+        const homeLocation = weatherPrefs.data?.homeLocation
+        const weatherByDate = homeLocation ? await fetchWeatherForecastDays(homeLocation, windowDates) : []
+
+        const result = await adjustRollingWindow({
+          today: todayId,
+          candidates,
+          fixed,
+          training: athlete.isConfigured && athlete.data ? {
+            ctl: athlete.data.ctl,
+            atl: athlete.data.atl,
+            tsb: athlete.data.tsb,
+            ftp: athlete.data.ftp,
+            weightKg: athlete.data.weight,
+          } : undefined,
+          // Même fenêtre/source que use-daily-workout.ts (summarizeRecentSessions,
+          // 7 jours) — planActivities couvre déjà toute la durée du plan,
+          // aucun nouveau fetch pour ce signal.
+          recentSessions: summarizeRecentSessions(planActivities.data, todayId, 7, athlete.data?.ftp),
+          recovery: lifestyle.latest ? {
+            sleepHours: lifestyle.latest.sleepHours,
+            sleepQuality: lifestyle.latest.sleepQuality,
+            hrv: lifestyle.latest.hrv,
+            hrvTrend: signalToTrendLabel(governor.signals.hrvTrend),
+            restingHR: lifestyle.latest.restingHR,
+            restingHRTrend: signalToTrendLabel(governor.signals.restingHR),
+            readiness: lifestyle.readiness ?? undefined,
+            recoveryNotes: buildRecoveryNotes(lifestyle.latest),
+          } : undefined,
+          weatherByDate: weatherByDate.length > 0 ? weatherByDate.map((w) => ({ date: w.date, temperatureCelsius: w.temperatureCelsius, windSpeedKmh: w.windSpeedKmh, conditions: w.conditions })) : undefined,
+          goalsInWindow: goalsInWindow.length > 0 ? goalsInWindow : undefined,
+          weeklyAvailabilityMinutes: trainingPreferences.data?.weeklyAvailabilityMinutes as number[] | undefined,
+        })
+
+        if (!result.ok) {
+          // Échec réseau/parsing — marque quand même la date : retenter à
+          // chaque rendu de la même journée n'aiderait pas plus qu'attendre
+          // demain, et éviterait de marteler l'appel IA en boucle sur une
+          // clé invalide ou un service indisponible.
+          await markRanToday()
+          return
+        }
+
+        const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(weeksInput, result.data.adjustments, todayId)
+        if (updatedSessionsByWeek.size === 0) {
+          // "changed: false" partout — résultat NORMAL et ATTENDU la
+          // plupart du temps (voir le prompt du flow), jamais un toast pour
+          // rien.
+          await markRanToday()
+          return
+        }
+
+        const weeks = activePlan.weeks.map((w) => {
+          const updated = updatedSessionsByWeek.get(w.weekNumber)
+          return updated ? { ...w, sampleSessions: updated } : w
+        })
+        await markRanToday({ weeks })
+        const describe = (a: (typeof applied)[number]) =>
+          a.fromDate === a.toDate
+            ? `${a.title} (contenu ajusté)`
+            : `${a.title} (${format(new Date(`${a.fromDate}T00:00:00`), 'dd/MM')} → ${format(new Date(`${a.toDate}T00:00:00`), 'dd/MM')})`
+        toast({
+          title: applied.length > 1 ? 'Plan ajusté pour les prochains jours' : 'Séance ajustée pour les prochains jours',
+          description: applied.map(describe).join(' · '),
+        })
+      } finally {
+        dailyAiAdjustmentRef.current = false
+      }
+    })()
+    // Même discipline que les deux effets ci-dessus : ne dépendre que des
+    // signaux qui font réellement foi — lastRollingAdjustmentDate (posé au
+    // premier run, succès ou échec) est la vraie garde contre un
+    // redéclenchement, pas l'identité de activePlan qui change à chaque
+    // snapshot Firestore même sans changement réel.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePlan?.id, activePlan?.lastRollingAdjustmentDate, activePlan?.weeks.length, todayId, isLoadingPlan, planActivities.isLoading, lifestyle.isLoading, weatherPrefs.isLoading, memory.isLoading])
 
   /** Pushes one plan-week sample session to Intervals.icu on a chosen date — same event path as "Proposition du jour", with a date-independent externalId so re-picking the date moves rather than duplicates the entry. */
   const sendSessionToIntervals = useCallback(async (

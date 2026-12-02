@@ -30,6 +30,7 @@ import { SourceCitation } from '@/components/coach/source-citation'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { PlanOverviewGrid } from './plan-overview-grid'
 import { PlanPhaseBar } from './plan-phase-bar'
+import { PlanVolumeChart } from './plan-volume-chart'
 import { PlanWeekCalendar } from './plan-week-calendar'
 import { PlanAdherenceChart } from './plan-adherence-chart'
 import { KJBudgetWidget } from './kj-budget-widget'
@@ -522,6 +523,8 @@ export function PlanTab() {
         </CardHeader>
         <CardContent className="pt-0">
           <PlanPhaseBar weeks={activePlan.weeks} currentWeekNumber={week?.weekNumber ?? null} />
+          <PlanVolumeChart weeks={activePlan.weeks} currentWeekNumber={week?.weekNumber ?? null} />
+          <div className="h-4" />
           <PlanOverviewGrid
             weeks={activePlan.weeks}
             selectedWeekNumber={selectedWeekNumber}

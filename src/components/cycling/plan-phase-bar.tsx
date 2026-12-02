@@ -19,7 +19,9 @@
 import { cn } from '@/lib/utils'
 import { buildPhaseSegments, phaseSegmentLabel, type PlanPhase, type PlanWeek } from './training-plan-types'
 
-const SEGMENT_COLOR: Record<PlanPhase, string> = {
+// Exportée pour PlanVolumeChart (plan-volume-chart.tsx) — même palette de
+// phase que cette barre, jamais une deuxième légende de couleurs.
+export const SEGMENT_COLOR: Record<PlanPhase, string> = {
   base: 'hsl(var(--z2))',
   recovery: 'hsl(var(--z1))',
   build: 'hsl(var(--z4))',
