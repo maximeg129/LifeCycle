@@ -46,6 +46,10 @@ export interface CoachContextGoal {
   distanceKm?: number
   elevationM?: number
   researchSummary?: string
+  /** Analyse de coach sur ce que l'épreuve demande à l'entraînement (voir research-goal-link-flow.ts) — cité si présent, jamais complété d'une donnée non fournie. */
+  researchTrainingDemands?: string
+  /** Points de vigilance spécifiques à cette épreuve, déduits de la recherche IA du lien. */
+  researchAttentionPoints?: string[]
   qualityFocus?: QualityFocus
   targetOutcome: string
   priority: number
@@ -228,6 +232,16 @@ export function buildCoachContext(input: CoachContextInput): string {
         : ''
       const research = g.researchSummary ? ` — recherche IA sur le site : ${g.researchSummary}` : ''
       lines.push(`- ${g.eventName} (${anchor}${kindLabel}, priorité ${g.priority}, ${distance})${course} : ${g.targetOutcome}${research}`)
+      // "Vision de coach" (research-goal-link-flow.ts) — charge de travail/points
+      // d'attention, déduits des faits réels de la page, jamais une donnée
+      // inventée ici : simplement cités tels quels, en lignes indentées
+      // séparées (plus riche qu'une simple clause ajoutée à la ligne ci-dessus).
+      if (g.researchTrainingDemands) {
+        lines.push(`  Charge de travail demandée (analyse IA du site) : ${g.researchTrainingDemands}`)
+      }
+      if (g.researchAttentionPoints && g.researchAttentionPoints.length > 0) {
+        lines.push(`  Points d'attention (analyse IA du site) : ${g.researchAttentionPoints.join(' ; ')}`)
+      }
     }
     for (const g of quality) {
       const focusLabel = g.qualityFocus ? QUALITY_FOCUS_LABELS[g.qualityFocus] : 'qualité non précisée'

@@ -5370,22 +5370,43 @@ avec une sous-section par champ renseigné (icône + libellé : Profil du parcou
 de travail demandée/Réussir cet objectif/Points d'attention en liste à puces) plutôt qu'un seul
 paragraphe — directement la décomposition demandée par l'utilisateur.
 
-**Portée volontairement limitée, consciemment différée** : `buildCoachContext()`/
-`trainingPlanGeneration` continuent de ne citer QUE `researchSummary` (comportement inchangé) — les
-5 nouveaux champs ne sont PAS (encore) propagés dans le prompt de génération de plan, pour rester
-scopé à la demande réelle ("ressortir une vision" = un affichage pour l'athlète, pas une refonte du
-contexte envoyé au générateur de plan). Les enrichir pourrait être une suite naturelle si le besoin
-se confirme. Pas de champ `targetOutcome`/objectif personnel de l'athlète passé au flow non plus —
-`finishDefinition` décrit ce que l'ÉPREUVE elle-même exige pour être réussie (barrière horaire,
-format...), jamais une comparaison au ressenti personnel de l'athlète, pour ne pas mélanger
+**Portée initialement limitée, consciemment différée** : `buildCoachContext()`/
+`trainingPlanGeneration` ne citaient QUE `researchSummary` — les 5 nouveaux champs n'étaient pas
+(encore) propagés dans le prompt de génération de plan, pour rester scopé à la demande réelle
+("ressortir une vision" = un affichage pour l'athlète, pas une refonte du contexte envoyé au
+générateur de plan). Pas de champ `targetOutcome`/objectif personnel de l'athlète passé au flow non
+plus — `finishDefinition` décrit ce que l'ÉPREUVE elle-même exige pour être réussie (barrière
+horaire, format...), jamais une comparaison au ressenti personnel de l'athlète, pour ne pas mélanger
 recherche factuelle sur un événement et évaluation de faisabilité d'un objectif individuel (qui
 reste le rôle de `trainingPlanGeneration`).
 
-Pas de nouveau test (schéma Zod étendu + texte de prompt uniquement, aucune nouvelle logique pure à
-isoler — même famille que les autres correctifs de prompt documentés dans ce fichier) — 1039/1039
-tests inchangés, tsc/eslint/build clean. **Non vérifié à l'écran NI en conditions réelles** —
-invérifiable sans `ANTHROPIC_API_KEY` (absente de ce sandbox) et sans accès réseau à un vrai site
-d'événement ; à confirmer par l'utilisateur à la prochaine analyse de lien réelle.
+**Suite demandée explicitement : propager `researchTrainingDemands`/`researchAttentionPoints` dans
+`buildCoachContext()`.** `profile`/`difficulty`/`finishDefinition` restent volontairement HORS
+contexte coach — purement descriptifs du parcours, déjà couverts en substance par `distanceKm`/
+`elevationM`/`researchSummary` déjà cités ; les propager en plus aurait gonflé le bloc "OBJECTIFS"
+sans changer la DÉCISION d'entraînement. `researchTrainingDemands` (l'analyse de coach sur ce que
+l'épreuve exige à l'entraînement) et `researchAttentionPoints` (les points de vigilance spécifiques)
+sont en revanche directement actionnables pour la périodisation — un plan qui sait déjà que
+l'épreuve "demande un fort travail de force en côte" ou qu'il faut "prévoir la gestion de la
+chaleur" peut en tenir compte. `CoachContextGoal` (`coach-context.ts`) gagne ces deux champs
+optionnels ; le rendu d'un objectif daté ajoute deux lignes indentées sous sa ligne principale,
+uniquement si présentes — jamais pour un objectif de qualité (ces champs n'existent que pour un
+objectif daté avec lien externe). **Aucun appelant modifié** : chaque hook qui construit déjà le
+contexte coach (`use-training-plan.ts`, `use-daily-workout.ts`, `use-coach-chat.ts`,
+`use-recalibrate-plan.ts`, `use-generate-week-sessions.ts`, `use-strength-session-analysis.ts`,
+`recovery-insight-panel.tsx`, `use-ride-analysis.ts`, `/api/intervals/webhook`) passe déjà `goals:
+memory.goals` tel quel — `CoachGoal` (le type Firestore réel) porte déjà ces deux champs depuis la
+Phase A/l'enrichissement précédent, donc le typage structurel suffit, sans changement de code côté
+appelant. Tout flow qui lit `coachContext` en hérite donc automatiquement, y compris
+`trainingPlanGeneration` (qui a par ailleurs sa propre citation indépendante de `researchSummary`
+dans `PlanGoalInputSchema`/`describeDatedGoal` — ce doublon existait déjà avant ce correctif, pas
+introduit ici).
+
+Tests (`coach-context.test.ts`, 2 nouveaux : les lignes de vigilance apparaissent quand les champs
+sont présents, disparaissent quand absents) — 1041/1041 au total, tsc/eslint/build clean. **Non
+vérifié en conditions réelles** — invérifiable sans `ANTHROPIC_API_KEY` (absente de ce sandbox) : le
+rendu textuel lui-même est testé, mais l'effet réel sur la périodisation générée par
+`trainingPlanGeneration` reste à confirmer par l'utilisateur à la prochaine génération de plan.
 
 ## Modèle de Données Firestore
 

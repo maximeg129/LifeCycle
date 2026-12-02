@@ -30,6 +30,33 @@ describe('buildCoachContext', () => {
     expect(text).toContain("Objectif aujourd'hui (2026-08-30, priorité 3, aujourd'hui)")
   })
 
+  it("cites a dated goal's coach-vision research (training demands/attention points) when present", () => {
+    const text = buildCoachContext({
+      ...baseInput,
+      goals: [
+        {
+          eventName: 'La Marmotte',
+          eventDate: '2026-09-09',
+          targetOutcome: 'Sub 8h',
+          priority: 1,
+          researchTrainingDemands: 'Fort besoin de force en côte sur de longues montées.',
+          researchAttentionPoints: ['Chaleur en vallée', 'Ravitaillement espacé'],
+        },
+      ],
+    })
+    expect(text).toContain('Charge de travail demandée (analyse IA du site) : Fort besoin de force en côte sur de longues montées.')
+    expect(text).toContain("Points d'attention (analyse IA du site) : Chaleur en vallée ; Ravitaillement espacé")
+  })
+
+  it("omits coach-vision research lines when absent", () => {
+    const text = buildCoachContext({
+      ...baseInput,
+      goals: [{ eventName: 'La Marmotte', eventDate: '2026-09-09', targetOutcome: 'Sub 8h', priority: 1 }],
+    })
+    expect(text).not.toContain('Charge de travail demandée')
+    expect(text).not.toContain("Points d'attention")
+  })
+
   it('includes the kJ/kg budget and governor status', () => {
     const text = buildCoachContext({
       ...baseInput,
