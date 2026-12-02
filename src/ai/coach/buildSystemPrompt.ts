@@ -24,6 +24,7 @@ export type CoachFlowId =
   | 'trainingPlanRecalibration'
   | 'planWeekSessions'
   | 'sessionLocationAdjustment'
+  | 'rollingWindowAdjustment'
   | 'coachChat'
   | 'rideAnalysis'
   | 'recoveryInsight'
@@ -68,11 +69,17 @@ const UNIVERSAL_ID_PREFIXES = ['principle-', 'forbidden-', 'red-flag-']
  *   dailyWorkoutRecommendation) ET plan-validation (S05, les règles de
  *   validation musculation — mêmes que planWeekSessions, aucune raison
  *   qu'une séance ad hoc y échappe).
+ * - rollingWindowAdjustment relit/réajuste le contenu ET/OU le jour de
+ *   séances vélo déjà prévues sur 7 jours, à partir de la récupération
+ *   réelle → même famille de décision concrète qu'une séance qu'on ajuste
+ *   (session-arbitration) ; jamais plan-validation (cycling only, aucune
+ *   séance muscu n'est jamais touchée par ce flow).
  */
 const FLOW_EXTRA_SCOPES: Record<CoachFlowId, CoachRule['scope'][]> = {
   dailyWorkoutRecommendation: ['session-arbitration'],
   dailyStrengthRecommendation: ['session-arbitration', 'plan-validation'],
   sessionLocationAdjustment: ['session-arbitration'],
+  rollingWindowAdjustment: ['session-arbitration'],
   trainingPlanGeneration: ['plan-validation'],
   trainingPlanRecalibration: ['plan-validation'],
   planWeekSessions: ['plan-validation'],

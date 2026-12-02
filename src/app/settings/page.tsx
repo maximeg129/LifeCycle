@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { useUser, useFirestore, useDoc, useMemoFirebase } from '@/firebase'
 import { doc, setDoc } from 'firebase/firestore'
-import { ShieldCheck, ExternalLink, Save, Loader2, Key, User, Sun, Moon, Palette, HeartPulse, Wallet, ChevronRight, Wrench, CookingPot, Home } from 'lucide-react'
+import { ShieldCheck, ExternalLink, Save, Loader2, Key, User, Sun, Moon, Palette, HeartPulse, Wallet, ChevronRight, Wrench, CookingPot, Home, BookOpenCheck } from 'lucide-react'
 import Link from 'next/link'
 import { useToast } from '@/hooks/use-toast'
 import { errorEmitter } from '@/firebase/error-emitter'
@@ -369,6 +369,16 @@ export default function SettingsPage() {
               <div className="flex-1">
                 <p className="text-sm font-medium">Finances</p>
                 <p className="text-xs text-muted-foreground">Budgets, dépenses et objectifs d&apos;épargne.</p>
+              </div>
+              <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-foreground transition-colors" />
+            </Link>
+            <Link href="/methodology" className="flex items-center gap-3 p-4 rounded-xl bg-muted/50 hover:bg-muted transition-colors group">
+              <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+                <BookOpenCheck className="w-4 h-4 text-primary" />
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-medium">Méthodologie &amp; sources</p>
+                <p className="text-xs text-muted-foreground">Comment le coach IA décide, et sur quelles études il s&apos;appuie.</p>
               </div>
               <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-foreground transition-colors" />
             </Link>

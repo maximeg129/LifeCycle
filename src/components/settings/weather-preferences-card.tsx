@@ -6,6 +6,13 @@
 // voir CLAUDE.md). SEVERE_WIND_THRESHOLD_KMH (ai/weather.ts, 40 km/h) reste
 // le défaut appliqué tant que ce champ est vide — comportement inchangé
 // pour qui ne touche jamais cette carte.
+//
+// Lieu habituel — chantier "plan préparé d'avance + ajustement quotidien" :
+// le nouvel ajustement quotidien de la fenêtre glissante (rolling-window-
+// adjustment-flow.ts, voir use-training-plan.ts) a besoin d'une météo
+// réelle sur les 7 prochains jours, mais aucun lieu persisté n'existait
+// nulle part dans l'app avant ce champ. Absent = ce signal météo est
+// simplement omis de l'ajustement quotidien (jamais un lieu deviné).
 
 import React, { useEffect, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -21,6 +28,7 @@ export function WeatherPreferencesCard() {
   const { data, setPreferences } = useWeatherPreferences()
   const { toast } = useToast()
   const [value, setValue] = useState<string>('')
+  const [location, setLocation] = useState<string>('')
   const [isSaving, setIsSaving] = useState(false)
 
   // État local optimiste resynchronisé depuis Firestore une fois chargé —
@@ -29,6 +37,9 @@ export function WeatherPreferencesCard() {
   useEffect(() => {
     setValue(data?.windLimitKmh != null ? String(data.windLimitKmh) : '')
   }, [data?.windLimitKmh])
+  useEffect(() => {
+    setLocation(data?.homeLocation ?? '')
+  }, [data?.homeLocation])
 
   const handleSave = async () => {
     const parsed = value.trim() === '' ? undefined : Number(value)
@@ -37,7 +48,7 @@ export function WeatherPreferencesCard() {
       return
     }
     setIsSaving(true)
-    await setPreferences({ windLimitKmh: parsed })
+    await setPreferences({ windLimitKmh: parsed, homeLocation: location.trim() === '' ? undefined : location.trim() })
     setIsSaving(false)
     toast({ title: 'Préférence météo enregistrée' })
   }
@@ -57,22 +68,36 @@ export function WeatherPreferencesCard() {
           </div>
         </div>
       </CardHeader>
-      <CardContent className="flex items-end gap-3">
-        <div className="space-y-2 flex-1 max-w-[160px]">
-          <Label htmlFor="windLimitKmh">Vent (km/h)</Label>
-          <Input
-            id="windLimitKmh"
-            type="number"
-            min={1}
-            placeholder={String(SEVERE_WIND_THRESHOLD_KMH)}
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-          />
+      <CardContent className="space-y-4">
+        <div className="flex items-end gap-3">
+          <div className="space-y-2 flex-1 max-w-[160px]">
+            <Label htmlFor="windLimitKmh">Vent (km/h)</Label>
+            <Input
+              id="windLimitKmh"
+              type="number"
+              min={1}
+              placeholder={String(SEVERE_WIND_THRESHOLD_KMH)}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </div>
+          <Button onClick={handleSave} disabled={isSaving} size="sm" className="gap-2">
+            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            Enregistrer
+          </Button>
         </div>
-        <Button onClick={handleSave} disabled={isSaving} size="sm" className="gap-2">
-          {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-          Enregistrer
-        </Button>
+        <div className="space-y-2">
+          <Label htmlFor="homeLocation">Lieu habituel</Label>
+          <Input
+            id="homeLocation"
+            placeholder="Ex. Lyon, France"
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">
+            Utilisé pour la météo réelle des 7 prochains jours, qui alimente l&apos;ajustement quotidien du plan.
+          </p>
+        </div>
       </CardContent>
     </Card>
   )

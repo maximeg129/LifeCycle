@@ -5408,6 +5408,157 @@ vérifié en conditions réelles** — invérifiable sans `ANTHROPIC_API_KEY` (a
 rendu textuel lui-même est testé, mais l'effet réel sur la périodisation générée par
 `trainingPlanGeneration` reste à confirmer par l'utilisateur à la prochaine génération de plan.
 
+## Plan préparé d'avance (volume par semaine) + ajustement IA quotidien des 7 prochains jours
+
+Retour utilisateur : "I would like the entire plan to be prepared in advance, maybe by week purpose
+and so we see when it is high volume, low volume etc... and then daily I want the plan to adjust the
+next seven days of exercise based on the health data collected and any other indicators." Quatre
+questions posées avant tout code (`AskUserQuestion`) — l'utilisateur a choisi, à chaque fois, l'option
+recommandée :
+- **Portée de "préparé d'avance"** → métadonnées de semaine SEULEMENT (phase/focus/volume) —
+  PAS le contenu détaillé de chaque séance pour toutes les semaines (ce qui contredirait directement
+  "vue calendrier v2" : "ne pas générer tout le plan d'avance... jamais tous les appels IA du plan
+  d'un coup", déjà tranché deux fois dans ce fichier).
+- **Déclenchement de l'ajustement 7 jours** → automatique, une fois par jour, à l'ouverture.
+- **Signaux** → les trois : récupération existante (sommeil/HRV/FC repos/readiness/CTL/ATL/TSB/RPE
+  récent), météo réelle des 7 prochains jours, objectifs/échéances du plan tombant dans la fenêtre.
+- **Ce qui peut changer** → le contenu ET le jour (l'option la plus agressive des deux proposées).
+
+**Pièce A — graphe de volume par semaine** (`plan-volume-chart.tsx`) — diagnostic avant code : le
+volume par semaine est en réalité DÉJÀ généré pour TOUT le plan dès sa création
+(`trainingPlanGeneration` produit `targetWeeklyMinutes` pour les `weekCount` semaines en un seul
+appel, voir plus haut) — déjà affiché, mais seulement en petit texte ("Heures") sur chaque ligne de
+`PlanOverviewGrid`, sans jamais en montrer la FORME d'un coup d'œil. `PlanVolumeChart` (barres,
+hauteur = `targetWeeklyMinutes` normalisé sur le MAX du plan, plancher 4% pour qu'une semaine recovery
+à volume très bas reste visible, même convention que `workoutProfileBars`) réutilise `SEGMENT_COLOR`
+(exportée depuis `plan-phase-bar.tsx` pour l'occasion — même palette de phase que la barre de phases
+juste au-dessus, jamais une deuxième légende de couleurs) ; la semaine en cours se détache par un
+contour (`outline`), pas une couleur à part. Posé dans `plan-tab.tsx`, juste sous `PlanPhaseBar`.
+
+**Pièce B — ajustement IA quotidien des 7 prochains jours** (`rolling-window-adjustment-flow.ts`,
+nouveau `CoachFlowId` `rollingWindowAdjustment`, scope `session-arbitration` — même famille de
+décision concrète qu'une séance qu'on ajuste, jamais `plan-validation` : cycling only, aucune séance
+muscu n'est jamais touchée par ce flow) — distinct des deux mécanismes déjà en place :
+- `recalibrateRollingWindow` (training-plan-types.ts, chantier A antérieur) ne fait QUE du
+  bin-packing MÉCANIQUE (jamais un appel IA, jamais la récupération), déclenché UNIQUEMENT quand la
+  disponibilité hebdomadaire change.
+- Ce nouveau mécanisme est la version IA du même reséquencement, déclenchée UNE FOIS PAR JOUR,
+  indépendamment de la disponibilité — et qui peut réajuster le CONTENU d'une séance en plus de son
+  jour, à partir de la récupération/météo/objectifs proches. Les deux coexistent (l'un ne remplace pas
+  l'autre).
+
+**Construction du contexte, sans aucun nouvel appel réseau de lecture** (`training-plan-types.ts`) :
+- **`goalsWithinWindow()`** (pur, testé) — les objectifs du plan dont `goalAnchorDate` tombe dans la
+  fenêtre de 7 dates données ; un objectif de qualité (sans date) n'y figure jamais.
+- **`buildRollingAdjustmentContext()`** (pur, testé) — sépare les séances déjà datées dans la fenêtre
+  en `candidates` (vélo, statut `'upcoming'`, avec un `structuredWorkout` exploitable — modifiables)
+  et `fixed` (tout le reste : déjà réalisée/manquée, OU musculation QUEL QUE SOIT son statut — jamais
+  modifiable par ce mécanisme). Une séance vélo sans script structuré exploitable est exclue des
+  candidats plutôt que transmise avec un script vide.
+- **`applyRollingWindowAdjustments()`** (pur, testé) — écrit le résultat du modèle sur les semaines,
+  avec les mêmes garde-fous déterministes qu'ailleurs dans ce fichier (une règle de prompt seule
+  n'est jamais une garantie) : `changed: false` → entrée ignorée ; `newDate` reclampée dans les bornes
+  de SA PROPRE semaine (`clampDateToWeek`) et jamais avant aujourd'hui ; une collision avec une AUTRE
+  séance déjà sur la date clampée retombe sur la date D'ORIGINE plutôt que d'écraser silencieusement
+  un autre jour (le contenu peut quand même changer sur cette date d'origine) ; une entrée dont
+  `(weekNumber, sessionIndex)` ne correspond à AUCUN candidat réel (hallucination, séance fixe citée
+  par erreur) est ignorée. Une entrée qui retombe en no-op après reclamping (même date, même contenu)
+  ne produit ni écriture ni ligne de journal — jamais une entrée fantôme dans le toast.
+
+**`fetchWeatherForecastDays()`/`summarizeHourlyByDate()`** (`ai/weather.ts`) — `fetchWeatherForecast`
+existant ne donne qu'UN point dans le temps par appel ; refaire 7 appels pour la fenêtre glissante
+géocoderait le même lieu 7 fois pour rien. Open-Meteo renvoie déjà jusqu'à 14 jours d'horaire en UN
+seul appel — `summarizeHourlyByDate()` (pur, testé) regroupe ces heures par jour demandé : température
+= l'heure la plus proche de midi (représentative) ; vent = le MAX horaire du jour (jamais seulement
+midi — un jour calme à midi peut être très venteux le matin/soir, et c'est le pire moment qui doit
+dicter une bascule home trainer) ; code météo = le PLUS SÉVÈRE de la journée (même raisonnement — une
+pluie forte en fin de journée ne doit jamais être masquée par un ciel dégagé à midi). Une date
+demandée absente du flux est simplement omise, jamais une entrée inventée.
+
+**Câblage** (`use-training-plan.ts`) — nouveau champ `TrainingPlanDoc.lastRollingAdjustmentDate?:
+string`, posé même quand rien n'a changé (candidats vides, échec réseau/parsing, ou "changed: false"
+partout) — sinon ce mécanisme redéclencherait un appel IA à chaque réouverture du même jour. Nouvel
+effet, gardé par ce champ + un `useRef` anti-double-appel (même patron que les deux effets voisins
+`autoReschedulingRef`/`rollingRecalibratingRef`) :
+1. Construit `weeksInput` (identique à l'effet mécanique voisin).
+2. `buildRollingAdjustmentContext()` — si `candidates.length === 0`, pose la date et sort, aucun
+   appel IA pour rien.
+3. Récupération : `useLifestyleData()` (même source fusionnée auto-sync+manuelle que
+   `dailyWorkoutRecommendation`) + tendances HRV/FC repos du gouverneur (`signalToTrendLabel`) +
+   `buildRecoveryNotes()` — AUCUNE duplication de logique, mêmes helpers déjà utilisés par
+   `use-daily-workout.ts`.
+4. Séances récentes : `summarizeRecentSessions(planActivities.data, ...)` — `planActivities` est déjà
+   fetché par ce hook pour la recalibration hebdomadaire, aucune nouvelle lecture Intervals.icu.
+5. Météo : `fetchWeatherForecastDays(homeLocation, ...)` SEULEMENT si un lieu habituel est configuré
+   (voir ci-dessous) — absent, ce signal est simplement omis du flow.
+6. Objectifs : `goalsWithinWindow(memory.goals, ...)`.
+7. Appelle `adjustRollingWindow()`, applique via `applyRollingWindowAdjustments()`, `updateDoc` les
+   semaines + `lastRollingAdjustmentDate` ; toast listant chaque changement (`titre (dd/MM→dd/MM)` ou
+   `titre (contenu ajusté)` si seul le script a changé) — jamais silencieux comme le sync
+   Intervals.icu, même discipline "automatique mais documenté" déjà actée pour la recalibration
+   hebdomadaire et le reséquencement mécanique.
+
+**`homeLocation` — nouveau réglage, aucun lieu persisté n'existait nulle part dans l'app avant ce
+champ** (`WeatherPreferencesDoc.homeLocation?: string`, `use-weather-preferences.ts` — même doc
+singleton `settings/weatherPreferences` que `windLimitKmh`, aucune nouvelle collection) — seul lieu
+qui existait jusqu'ici était un `ride.location` ad hoc par sortie dans "Aujourd'hui", jamais persisté
+d'un jour à l'autre. Champ ajouté dans `WeatherPreferencesCard` (Réglages), juste sous le réglage de
+vent existant, avec sa propre note explicite ("utilisé pour la météo réelle des 7 prochains jours...").
+Absent = le signal météo est simplement omis de l'ajustement quotidien, jamais un lieu deviné.
+
+Tests — `training-plan-types.test.ts` : 14 nouveaux (`goalsWithinWindow` ×3,
+`buildRollingAdjustmentContext` ×5, `applyRollingWindowAdjustments` ×6 — ignore `changed: false`,
+clampe un `newDate` hors semaine, retombe sur aujourd'hui si avant, retombe sur la date d'origine sur
+collision (contenu quand même mis à jour), ignore une entrée référençant une séance fixe/inexistante,
+aucune entrée fantôme pour un no-op après reclamping). `weather.test.ts` : 11 nouveaux pour
+`summarizeHourlyByDate` (température de midi même sans heure exacte à 12h00, vent = max du jour,
+code = le plus sévère, date absente omise, plusieurs dates indépendantes dans l'ordre demandé).
+`buildSystemPrompt.test.ts` : 1 nouveau test de scope + 1 nouveau snapshot pour
+`rollingWindowAdjustment`. 1063/1063 au total, tsc/eslint/build clean. **Non vérifié à l'écran ni en
+conditions réelles** (même limite `favicon.ico` documentée partout ailleurs dans ce fichier pour le
+rendu, pas d'`ANTHROPIC_API_KEY` dans ce sandbox pour le flow lui-même) — le comportement réel du
+prompt (le modèle respecte-t-il bien "changed: false" la plupart du temps, la reclamp/collision
+déterministe reste le vrai filet de sécurité) est à confirmer par l'utilisateur à la prochaine
+ouverture réelle de l'onglet Plan avec un plan actif.
+
+## Page `/methodology` — méthodologie & sources, à tenir à jour obligatoirement
+
+Retour utilisateur, en commandant la PR du chantier "plan préparé d'avance + ajustement quotidien"
+ci-dessus : "il serait bien de créer une page sur le site pour expliquer nos sources documentées,
+études, papiers utilisés pour développer le plan d'entraînement et comment la mécanique globale
+fonctionne ; cette page devrait être mise à jour à chaque fois qu'on change les mécaniques de notre
+système ok ?"
+
+**`src/app/methodology/page.tsx`** (nouvelle route, pas dans `navItems` — même statut que
+`/lifestyle`/`/finance`/`/onboarding`, accessible depuis la carte "Autres modules" de `/settings`) —
+deux parties volontairement traitées différemment pour que l'obligation de mise à jour reste
+tenable dans le temps :
+- **"Comment le plan est construit"** (prose, carte en tête de page) — un résumé pour un lecteur
+  athlète du pipeline documenté en détail dans CE fichier (deux sources d'entrée → squelette de
+  dates déterministe → périodisation IA → garde-fous déterministes → ajustement IA quotidien des 7
+  prochains jours, voir "Plan préparé d'avance..." juste au-dessus). **DOIT être retouchée à la main
+  chaque fois qu'un chantier change structurellement ce pipeline** — exactement la même discipline
+  que la documentation déjà tenue dans ce fichier, juste réécrite pour l'athlète plutôt que pour un
+  futur agent. **Règle permanente pour la suite de ce fichier : tout chantier qui touche à la
+  mécanique de génération/ajustement du plan (nouveau garde-fou, nouvelle source d'entrée, nouveau
+  mécanisme d'ajustement...) doit mettre à jour cette section EN PLUS de documenter le chantier ici.**
+- **Règles/références/constantes** (3 cartes suivantes) — lues EN DIRECT depuis
+  `src/domain/cycling/evidence/` (`RULES`/`REFERENCES`/`constants.ts`), jamais un texte dupliqué à
+  la main — même principe que `SourceCitation` (`coach/source-citation.tsx`, déjà ce patron pour
+  3 tuiles) : si une règle ou une référence change dans le code, cette page le reflète
+  automatiquement, sans édition manuelle. `RULES` (70 règles) groupées par `scope` dans un
+  `Accordion` (6 groupes : interprétation/validation du plan/arbitrage de séance/analyse de sortie/
+  signaux d'alerte/affirmations interdites) ; `REFERENCES` (35 études, niveau de preuve A-C, lien
+  DOI/PMID quand disponible) ; les 9 constantes nommées de `constants.ts` dans un tableau
+  (statut sourcée/convention/en attente + justification). Seule la LISTE des constantes nommées
+  (`NAMED_CONSTANTS` dans le fichier — un import explicite, `constants.ts` n'exporte pas de Record
+  itérable) a besoin d'être retouchée à la main quand une nouvelle constante nommée y est ajoutée.
+
+Changement purement additif, aucune logique pure testée (page de présentation lisant des données
+déjà testées ailleurs) — 1063/1063 tests inchangés, tsc/eslint/build clean (`/methodology` apparaît
+comme nouvelle route dans `next build`). **Non vérifié à l'écran** (même limite `favicon.ico`
+documentée partout ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

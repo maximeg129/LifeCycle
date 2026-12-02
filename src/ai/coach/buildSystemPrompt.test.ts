@@ -9,6 +9,7 @@ const ALL_FLOW_IDS: CoachFlowId[] = [
   'trainingPlanRecalibration',
   'planWeekSessions',
   'sessionLocationAdjustment',
+  'rollingWindowAdjustment',
   'coachChat',
   'rideAnalysis',
   'recoveryInsight',
@@ -39,6 +40,12 @@ describe('selectRulesForFlow', () => {
 
   it('gives sessionLocationAdjustment session-arbitration rules but not plan-validation ones — same decision family as dailyWorkoutRecommendation', () => {
     const scopes = new Set(selectRulesForFlow('sessionLocationAdjustment').map((r) => r.scope))
+    expect(scopes.has('session-arbitration')).toBe(true)
+    expect(scopes.has('plan-validation')).toBe(false)
+  })
+
+  it('gives rollingWindowAdjustment session-arbitration rules but not plan-validation ones — cycling-only, never touches a musculation session', () => {
+    const scopes = new Set(selectRulesForFlow('rollingWindowAdjustment').map((r) => r.scope))
     expect(scopes.has('session-arbitration')).toBe(true)
     expect(scopes.has('plan-validation')).toBe(false)
   })

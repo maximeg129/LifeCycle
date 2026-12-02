@@ -13,7 +13,8 @@ import { mondayOf } from './load-types'
 import type { PlanWeekSession } from '@/ai/flows/plan-week-sessions-flow'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import type { StrengthSessionValidationSummary } from '@/domain/cycling/validation/strengthSessionValidator'
-import { resolvedGoalKind, type CoachGoal, type GoalKind, type QualityFocus } from './coach-memory-types'
+import type { RollingWindowAdjustmentEntry } from '@/ai/flows/rolling-window-adjustment-flow'
+import { resolvedGoalKind, goalAnchorDate, type CoachGoal, type GoalKind, type QualityFocus } from './coach-memory-types'
 
 export type PlanPhase = 'base' | 'build' | 'peak' | 'taper' | 'recovery'
 
@@ -954,7 +955,12 @@ export function pastPlanSessions(weeks: PlanWeek[], todayIso: string): PastSessi
 }
 
 export interface RollingWeekInput {
-  week: PlanWeekSkeleton
+  // PlanWeek (pas seulement PlanWeekSkeleton) — buildRollingAdjustmentContext()
+  // a besoin de phase/focus pour chaque semaine, en plus de ses bornes de
+  // date. Le seul vrai appelant (use-training-plan.ts) passe déjà des
+  // PlanWeek complets ; élargi ici pour ne pas obliger ce code à les
+  // appauvrir artificiellement avant de les passer.
+  week: PlanWeek
   sessions: PlanWeekSessionWithValidation[]
   /** Un statut par session, même ordre/index que `sessions` — voir matchSessionCompletion. */
   completionStatuses: SessionCompletionStatus[]
@@ -1075,6 +1081,203 @@ export function recalibrateRollingWindow(
   }
 
   return { updatedSessionsByWeek, moves, oversizedSessions }
+}
+
+// ── Ajustement IA quotidien de la fenêtre glissante — chantier "plan
+// préparé d'avance + ajustement quotidien" ──────────────────────────────
+//
+// Retour utilisateur : "je veux que le plan entier soit préparé en
+// avance... et quotidiennement je veux que le plan ajuste les 7 prochains
+// jours d'exercice en fonction des données de santé collectées et de tout
+// autre indicateur." `recalibrateRollingWindow` ci-dessus ne fait QUE du
+// bin-packing mécanique (jamais un appel IA, jamais la récupération) quand
+// la DISPONIBILITÉ change ; ce qui suit est la version IA du même
+// reséquencement — déclenchée une fois par JOUR (voir use-training-plan.ts),
+// qui peut réajuster le CONTENU d'une séance en plus de son jour, à partir
+// de la récupération/météo/objectifs proches (rolling-window-adjustment-
+// flow.ts). Cycling uniquement : une séance de musculation dans la fenêtre
+// reste toujours fixe, voir `buildRollingAdjustmentContext` ci-dessous.
+
+/** Les objectifs du plan dont l'échéance (goalAnchorDate) tombe dans la fenêtre de dates donnée — jamais un objectif de qualité (sans date, goalAnchorDate renvoie null pour lui). */
+export function goalsWithinWindow<T extends Pick<CoachGoal, 'kind' | 'eventDate'>>(goals: T[], windowDates: string[]): T[] {
+  const dates = new Set(windowDates)
+  return goals.filter((g) => {
+    const anchor = goalAnchorDate(g)
+    return anchor != null && dates.has(anchor)
+  })
+}
+
+export interface RollingAdjustmentCandidate {
+  weekNumber: number
+  sessionIndex: number
+  date: string
+  title: string
+  sportType: string
+  durationMinutes: number
+  intensityLabel: string
+  structuredWorkout: string
+  weekPhase: PlanPhase
+  weekFocus: string
+  weekStartDate: string
+  weekEndDate: string
+}
+
+export interface RollingFixedSession {
+  date: string
+  title: string
+  durationMinutes: number | null
+  reason: string
+}
+
+export interface RollingAdjustmentContext {
+  candidates: RollingAdjustmentCandidate[]
+  fixed: RollingFixedSession[]
+}
+
+/**
+ * Construit l'entrée du flow IA depuis ce qui est déjà en mémoire — même
+ * discipline "jamais un appel IA pour construire le contexte" que
+ * buildCoachContext. `candidates` = séances vélo 'upcoming' datées dans la
+ * fenêtre glissante (modifiables) ; `fixed` = tout le reste qui occupe déjà
+ * un jour de la fenêtre (déjà réalisé/manqué, OU musculation quel que soit
+ * son statut — jamais modifiable par ce mécanisme, voir CLAUDE.md). Une
+ * séance sans script structuré exploitable (cas rare, mise en cache avant
+ * ce champ) est exclue des candidats plutôt que transmise avec un script
+ * vide.
+ */
+export function buildRollingAdjustmentContext(weeksInput: RollingWeekInput[], todayIso: string): RollingAdjustmentContext {
+  const windowDates = new Set(rollingWindowDates(todayIso))
+  const candidates: RollingAdjustmentCandidate[] = []
+  const fixed: RollingFixedSession[] = []
+
+  for (const { week, sessions, completionStatuses } of weeksInput) {
+    sessions.forEach((s, i) => {
+      if (!s.date || !windowDates.has(s.date)) return
+      const status = completionStatuses[i]
+      if (s.sessionKind === 'strength') {
+        fixed.push({ date: s.date, title: s.title, durationMinutes: s.durationMinutes, reason: 'séance de musculation déjà prévue (hors scope de cet ajustement)' })
+        return
+      }
+      if (status === 'done') {
+        fixed.push({ date: s.date, title: s.title, durationMinutes: s.durationMinutes, reason: 'déjà réalisée' })
+        return
+      }
+      if (status === 'missed') {
+        fixed.push({ date: s.date, title: s.title, durationMinutes: s.durationMinutes, reason: 'manquée' })
+        return
+      }
+      if (status !== 'upcoming' || !s.structuredWorkout) return
+      candidates.push({
+        weekNumber: week.weekNumber,
+        sessionIndex: i,
+        date: s.date,
+        title: s.title,
+        sportType: s.sportType,
+        durationMinutes: s.durationMinutes,
+        intensityLabel: s.intensityLabel,
+        structuredWorkout: s.structuredWorkout,
+        weekPhase: week.phase,
+        weekFocus: week.focus,
+        weekStartDate: week.startDate,
+        weekEndDate: week.endDate,
+      })
+    })
+  }
+
+  return { candidates, fixed }
+}
+
+export interface AppliedRollingAdjustment {
+  weekNumber: number
+  sessionIndex: number
+  title: string
+  fromDate: string
+  toDate: string
+  contentChanged: boolean
+}
+
+export interface RollingAdjustmentApplyResult {
+  /** Uniquement les semaines réellement modifiées — jamais une semaine inchangée. */
+  updatedSessionsByWeek: Map<number, PlanWeekSessionWithValidation[]>
+  applied: AppliedRollingAdjustment[]
+}
+
+/**
+ * Écrit le résultat du modèle sur les semaines, avec les mêmes garde-fous
+ * déterministes qu'ailleurs dans ce fichier — une règle de prompt seule
+ * n'est jamais une garantie (voir stripWeekdayMentions/flagFtpTestWeek) :
+ * - `changed: false` → entrée ignorée (la séance reste inchangée).
+ * - `newDate` est reclampée dans les bornes de SA PROPRE semaine
+ *   (clampDateToWeek) et jamais avant aujourd'hui.
+ * - Une collision avec une AUTRE séance déjà sur la date clampée (une autre
+ *   séance de la même semaine, candidate ou fixe) fait retomber sur la date
+ *   D'ORIGINE plutôt que d'écraser silencieusement un autre jour — le
+ *   contenu peut quand même changer sur cette date d'origine.
+ * - Une entrée dont (weekNumber, sessionIndex) ne correspond à AUCUN
+ *   candidat réel (hallucination, séance fixe citée par erreur) est
+ *   ignorée — jamais une séance strength/déjà réalisée touchée.
+ */
+export function applyRollingWindowAdjustments(
+  weeksInput: RollingWeekInput[],
+  adjustments: RollingWindowAdjustmentEntry[],
+  todayIso: string
+): RollingAdjustmentApplyResult {
+  const updatedSessionsByWeek = new Map<number, PlanWeekSessionWithValidation[]>()
+  const applied: AppliedRollingAdjustment[] = []
+
+  for (const { week, sessions, completionStatuses } of weeksInput) {
+    const candidateIndexes = new Set(
+      sessions.map((_, i) => i).filter((i) => completionStatuses[i] === 'upcoming' && sessions[i].sessionKind !== 'strength' && !!sessions[i].structuredWorkout)
+    )
+    const entriesForWeek = adjustments.filter((a) => a.weekNumber === week.weekNumber && a.changed && candidateIndexes.has(a.sessionIndex))
+    if (entriesForWeek.length === 0) continue
+
+    const occupiedDates = new Set(sessions.map((s) => s.date).filter((d): d is string => !!d))
+    const appliedBefore = applied.length
+    const updated = sessions.map((s, i) => {
+      const entry = entriesForWeek.find((e) => e.sessionIndex === i)
+      if (!entry) return s
+
+      const clamped = clampDateToWeek(entry.newDate, week)
+      const newDate = clamped >= todayIso ? clamped : todayIso
+      const dateChanged = newDate !== s.date
+      // Collision avec une AUTRE séance déjà sur cette date — garde la date
+      // d'origine plutôt qu'écraser silencieusement ce que cette autre
+      // séance occupe déjà.
+      const finalDate = dateChanged && occupiedDates.has(newDate) ? s.date! : newDate
+      const contentChanged = entry.structuredWorkout !== s.structuredWorkout || entry.durationMinutes !== s.durationMinutes || entry.intensityLabel !== s.intensityLabel
+
+      // Rien n'a réellement changé une fois reclampé (ex. collision qui
+      // annule un déplacement, contenu par ailleurs identique) — jamais une
+      // entrée fantôme dans le journal affiché à l'athlète.
+      if (finalDate === s.date && !contentChanged) return s
+
+      applied.push({
+        weekNumber: week.weekNumber,
+        sessionIndex: i,
+        title: entry.title,
+        fromDate: s.date!,
+        toDate: finalDate,
+        contentChanged,
+      })
+
+      return {
+        ...s,
+        date: finalDate,
+        title: entry.title,
+        durationMinutes: entry.durationMinutes,
+        intensityLabel: entry.intensityLabel,
+        structuredWorkout: entry.structuredWorkout,
+      }
+    })
+
+    // Rien de réellement appliqué pour cette semaine (toutes les entrées
+    // sont retombées en no-op après reclamping) — jamais une écriture
+    // Firestore d'une semaine identique à elle-même.
+    if (applied.length > appliedBefore) updatedSessionsByWeek.set(week.weekNumber, updated)
+  }
+
+  return { updatedSessionsByWeek, applied }
 }
 
 // ── Garde-fou déterministe : jour de semaine fictif dans un titre généré ──
