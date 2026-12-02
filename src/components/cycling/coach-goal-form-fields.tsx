@@ -206,13 +206,20 @@ export function buildGoalUpdatePatch(fd: FormData, kind: GoalKind, qualityFocus:
   for (const field of OPTIONAL_GOAL_FIELDS) {
     if (!(field in base)) patch[field] = deleteField()
   }
-  // Un résumé de recherche (Phase B) est toujours lié à un externalUrl —
-  // si le lien disparaît (ex. passage à un objectif de qualité), le
-  // résumé devenu orphelin disparaît avec lui plutôt que de rester affiché
-  // pour un lien qui n'existe plus.
+  // Un résumé de recherche (Phase B) — et toute la "vision de coach" qui
+  // l'accompagne (profil/difficulté/charge de travail/objectif final/
+  // points d'attention, voir research-goal-link-flow.ts) — est toujours
+  // liée à un externalUrl. Si le lien disparaît (ex. passage à un objectif
+  // de qualité), tout ça devient orphelin et disparaît avec lui plutôt que
+  // de rester affiché pour un lien qui n'existe plus.
   if (!('externalUrl' in base)) {
     patch.researchSummary = deleteField()
     patch.researchedAt = deleteField()
+    patch.researchProfile = deleteField()
+    patch.researchDifficulty = deleteField()
+    patch.researchTrainingDemands = deleteField()
+    patch.researchFinishDefinition = deleteField()
+    patch.researchAttentionPoints = deleteField()
   }
   return patch
 }

@@ -69,10 +69,25 @@ export interface CoachGoal {
   elevationM?: number
   /** Lien vers le site de l'événement/du camp, pour que le coach IA aille s'y renseigner (voir researchSummary, Phase B du même chantier). */
   externalUrl?: string
-  /** Résumé rédigé par l'IA à partir d'externalUrl (Phase B) — jamais généré sans un vrai fetch de la page, voir research-goal-link-types.ts. */
+  /** Résumé rédigé par l'IA à partir d'externalUrl (Phase B) — jamais généré sans un vrai fetch de la page, voir research-goal-link-flow.ts. */
   researchSummary?: string
   /** yyyy-MM-dd — quand researchSummary a été produit pour la dernière fois, pour que l'UI propose de le rafraîchir plutôt que de le considérer périmé silencieusement. */
   researchedAt?: string
+  // ── "Vision de coach" — retour utilisateur : "difficultés, profil, charge
+  // de travail, objectif final, points d'attention... une analyse complète"
+  // (research-goal-link-flow.ts). Absents sur tout objectif analysé avant
+  // ce chantier (seuls researchSummary/researchedAt existaient) — l'UI
+  // (coach-memory-tab.tsx) garde chaque section masquée si absente.
+  /** Profil du parcours (terrain, répartition du dénivelé, altitude...) — null/absent si la page n'en dit rien de concret. */
+  researchProfile?: string
+  /** Principales difficultés de l'épreuve, déductibles des faits réels de la page. */
+  researchDifficulty?: string
+  /** Analyse de coach : ce que cette épreuve demande comme capacités à l'entraînement — toujours renseigné dès qu'une recherche a tourné (jamais null côté flow), absent seulement sur une analyse antérieure à ce chantier. */
+  researchTrainingDemands?: string
+  /** Ce que signifie concrètement terminer/réussir cette épreuve (barrière horaire, sommet, catégorie...). */
+  researchFinishDefinition?: string
+  /** Points de vigilance concrets et spécifiques à cette épreuve précise — jamais un conseil générique. */
+  researchAttentionPoints?: string[]
   /** quality uniquement : la qualité physique visée. */
   qualityFocus?: QualityFocus
   targetOutcome: string

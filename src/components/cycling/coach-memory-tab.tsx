@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Trash2, Pencil, CheckCircle2, Loader2, BrainCircuit, Link as LinkIcon, Mountain, Ruler, Sparkles } from 'lucide-react'
+import { Trash2, Pencil, CheckCircle2, Loader2, BrainCircuit, Link as LinkIcon, Mountain, Ruler, Sparkles, Route, ShieldAlert, Dumbbell, Target, AlertTriangle } from 'lucide-react'
 import { format } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { useCoachMemory } from './use-coach-memory'
@@ -286,11 +286,49 @@ function GoalsPanel() {
                   </div>
                 )}
                 {g.researchSummary && (
-                  <div className="mt-2 p-2 rounded-md bg-primary/5 border border-primary/20 text-xs space-y-1">
+                  // "Vision de coach" — retour utilisateur : "difficultés, profil, charge de
+                  // travail, objectif final, points d'attention... une analyse complète" (voir
+                  // research-goal-link-flow.ts). Chaque section est masquée si absente — un
+                  // objectif analysé avant ce chantier n'a que researchSummary/researchedAt.
+                  <div className="mt-2 p-3 rounded-md bg-primary/5 border border-primary/20 text-xs space-y-2.5">
                     <p className="flex items-center gap-1 text-primary font-medium">
-                      <Sparkles className="w-3 h-3" /> Recherche IA{g.researchedAt ? ` · ${format(new Date(`${g.researchedAt}T00:00:00`), 'dd MMM yyyy', { locale: fr })}` : ''}
+                      <Sparkles className="w-3 h-3" /> Vision du coach IA{g.researchedAt ? ` · ${format(new Date(`${g.researchedAt}T00:00:00`), 'dd MMM yyyy', { locale: fr })}` : ''}
                     </p>
                     <p className="text-muted-foreground">{g.researchSummary}</p>
+                    {g.researchProfile && (
+                      <div className="space-y-0.5">
+                        <p className="font-medium flex items-center gap-1"><Route className="w-3 h-3" /> Profil du parcours</p>
+                        <p className="text-muted-foreground">{g.researchProfile}</p>
+                      </div>
+                    )}
+                    {g.researchDifficulty && (
+                      <div className="space-y-0.5">
+                        <p className="font-medium flex items-center gap-1"><ShieldAlert className="w-3 h-3" /> Difficultés</p>
+                        <p className="text-muted-foreground">{g.researchDifficulty}</p>
+                      </div>
+                    )}
+                    {g.researchTrainingDemands && (
+                      <div className="space-y-0.5">
+                        <p className="font-medium flex items-center gap-1"><Dumbbell className="w-3 h-3" /> Charge de travail demandée</p>
+                        <p className="text-muted-foreground">{g.researchTrainingDemands}</p>
+                      </div>
+                    )}
+                    {g.researchFinishDefinition && (
+                      <div className="space-y-0.5">
+                        <p className="font-medium flex items-center gap-1"><Target className="w-3 h-3" /> Réussir cet objectif</p>
+                        <p className="text-muted-foreground">{g.researchFinishDefinition}</p>
+                      </div>
+                    )}
+                    {g.researchAttentionPoints && g.researchAttentionPoints.length > 0 && (
+                      <div className="space-y-0.5">
+                        <p className="font-medium flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Points d&apos;attention</p>
+                        <ul className="list-disc pl-4 space-y-0.5">
+                          {g.researchAttentionPoints.map((point, i) => (
+                            <li key={i} className="text-muted-foreground">{point}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
