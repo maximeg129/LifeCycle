@@ -5521,6 +5521,44 @@ prompt (le modèle respecte-t-il bien "changed: false" la plupart du temps, la r
 déterministe reste le vrai filet de sécurité) est à confirmer par l'utilisateur à la prochaine
 ouverture réelle de l'onglet Plan avec un plan actif.
 
+## Page `/methodology` — méthodologie & sources, à tenir à jour obligatoirement
+
+Retour utilisateur, en commandant la PR du chantier "plan préparé d'avance + ajustement quotidien"
+ci-dessus : "il serait bien de créer une page sur le site pour expliquer nos sources documentées,
+études, papiers utilisés pour développer le plan d'entraînement et comment la mécanique globale
+fonctionne ; cette page devrait être mise à jour à chaque fois qu'on change les mécaniques de notre
+système ok ?"
+
+**`src/app/methodology/page.tsx`** (nouvelle route, pas dans `navItems` — même statut que
+`/lifestyle`/`/finance`/`/onboarding`, accessible depuis la carte "Autres modules" de `/settings`) —
+deux parties volontairement traitées différemment pour que l'obligation de mise à jour reste
+tenable dans le temps :
+- **"Comment le plan est construit"** (prose, carte en tête de page) — un résumé pour un lecteur
+  athlète du pipeline documenté en détail dans CE fichier (deux sources d'entrée → squelette de
+  dates déterministe → périodisation IA → garde-fous déterministes → ajustement IA quotidien des 7
+  prochains jours, voir "Plan préparé d'avance..." juste au-dessus). **DOIT être retouchée à la main
+  chaque fois qu'un chantier change structurellement ce pipeline** — exactement la même discipline
+  que la documentation déjà tenue dans ce fichier, juste réécrite pour l'athlète plutôt que pour un
+  futur agent. **Règle permanente pour la suite de ce fichier : tout chantier qui touche à la
+  mécanique de génération/ajustement du plan (nouveau garde-fou, nouvelle source d'entrée, nouveau
+  mécanisme d'ajustement...) doit mettre à jour cette section EN PLUS de documenter le chantier ici.**
+- **Règles/références/constantes** (3 cartes suivantes) — lues EN DIRECT depuis
+  `src/domain/cycling/evidence/` (`RULES`/`REFERENCES`/`constants.ts`), jamais un texte dupliqué à
+  la main — même principe que `SourceCitation` (`coach/source-citation.tsx`, déjà ce patron pour
+  3 tuiles) : si une règle ou une référence change dans le code, cette page le reflète
+  automatiquement, sans édition manuelle. `RULES` (70 règles) groupées par `scope` dans un
+  `Accordion` (6 groupes : interprétation/validation du plan/arbitrage de séance/analyse de sortie/
+  signaux d'alerte/affirmations interdites) ; `REFERENCES` (35 études, niveau de preuve A-C, lien
+  DOI/PMID quand disponible) ; les 9 constantes nommées de `constants.ts` dans un tableau
+  (statut sourcée/convention/en attente + justification). Seule la LISTE des constantes nommées
+  (`NAMED_CONSTANTS` dans le fichier — un import explicite, `constants.ts` n'exporte pas de Record
+  itérable) a besoin d'être retouchée à la main quand une nouvelle constante nommée y est ajoutée.
+
+Changement purement additif, aucune logique pure testée (page de présentation lisant des données
+déjà testées ailleurs) — 1063/1063 tests inchangés, tsc/eslint/build clean (`/methodology` apparaît
+comme nouvelle route dans `next build`). **Non vérifié à l'écran** (même limite `favicon.ico`
+documentée partout ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
