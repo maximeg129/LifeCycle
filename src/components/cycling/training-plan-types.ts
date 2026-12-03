@@ -121,7 +121,12 @@ export interface PlanWeekContent {
   phase: PlanPhase
   focus: string
   targetWeeklyMinutes: number
-  notes?: string
+  // `| null` : le schéma de sortie du flow (training-plan-generation-flow.ts)
+  // accepte désormais `null` en plus d'absent — le modèle répond parfois
+  // explicitement null plutôt que d'omettre la clé (même bug déjà corrigé
+  // pour restSeconds/repsMin/repsMax ailleurs). mergePlanWeeks() traite déjà
+  // les deux de façon identique (`if (c?.notes)`).
+  notes?: string | null
   /**
    * Volume hebdo de musculation (minutes), séparé du volume vélo — retour
    * utilisateur : "inclus des seance de musculation dans le plan
@@ -132,7 +137,8 @@ export interface PlanWeekContent {
    * (0 voudrait dire "demandée mais nulle cette semaine", pas "non
    * demandée").
    */
-  targetStrengthMinutes?: number
+  // `| null` — même raison que `notes` ci-dessus.
+  targetStrengthMinutes?: number | null
   /**
    * The coach's example sessions for this week — generated lazily (on
    * first expand, see useTrainingPlan.generateWeekSessions) and cached

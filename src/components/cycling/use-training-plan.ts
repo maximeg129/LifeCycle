@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { collection, doc, getDocs, query, setDoc, updateDoc, where, serverTimestamp } from 'firebase/firestore'
-import { format } from 'date-fns'
+import { format, subDays } from 'date-fns'
 import { useUser, useFirestore, useCollection, useDoc, useMemoFirebase } from '@/firebase'
 import { useToast } from '@/hooks/use-toast'
 import { errorEmitter } from '@/firebase/error-emitter'
@@ -69,6 +69,7 @@ import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
 import { buildRecoveryNotes } from '@/components/lifestyle/lifestyle-types'
 import { useWeatherPreferences } from './use-weather-preferences'
 import { fetchWeatherForecastDays } from '@/ai/weather'
+import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt } from './training-history-types'
 
 interface IntervalsCredentialsDoc {
   intervalsAthleteId?: string
@@ -178,6 +179,14 @@ export function useTrainingPlan() {
   // dégradées sur todayId si aucun plan actif (la query ne sert alors à
   // rien, mais useActivities exige des bornes non-optionnelles).
   const planActivities = useActivities(activePlan?.startDate ?? todayId, todayId)
+  // Historique récent (90j, chantier "analyse coach des 3 derniers mois" —
+  // voir generate() plus bas) — borne sur ACTIVITIES_WINDOW_DAYS
+  // (use-intervals.tsx), déjà la fenêtre complète que le provider
+  // synchronise : AUCUN fetch réseau supplémentaire, juste une deuxième
+  // lecture filtrée du même contexte, indépendante de l'existence d'un
+  // plan actif (nécessaire dès la création du tout premier plan).
+  const historyOldestId = useMemo(() => format(subDays(new Date(), 90), 'yyyy-MM-dd'), [])
+  const recentHistoryActivities = useActivities(historyOldestId, todayId)
   // Retour utilisateur : "comment lier les seances realisees aux seance
   // prevues" — même source que le journal muscu (Sorties/Journal), pas une
   // deuxième lecture de la collection.
@@ -287,6 +296,14 @@ export function useTrainingPlan() {
           weightKg: athlete.data.weight,
         } : undefined,
         coachContext,
+        // Retour utilisateur : "analyse coach détaillée des 3 derniers mois
+        // d'activités... performance, intervalles, quantité." Déjà en main
+        // (recentHistoryActivities, 90j, zéro fetch supplémentaire) —
+        // absent (undefined) si aucune activité réelle sur la fenêtre,
+        // jamais un résumé vide forcé dans le prompt.
+        recentTrainingHistory: recentHistoryActivities.data.length > 0
+          ? formatTrainingHistoryForPrompt(buildTrainingHistorySummary(recentHistoryActivities.data, athlete.data?.ftp, today, 90))
+          : undefined,
       })
       if (!result.ok) {
         toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: result.error })
@@ -363,7 +380,7 @@ export function useTrainingPlan() {
     } finally {
       setIsGenerating(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, toast])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, recentHistoryActivities.data, toast])
 
   // Recalibration automatique — extrait dans use-recalibrate-plan.ts pour
   // être réutilisable par use-coach-chat.ts aussi (voir son commentaire de
