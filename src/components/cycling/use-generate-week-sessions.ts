@@ -33,6 +33,8 @@ import { FirestorePermissionError } from '@/firebase/errors'
 import { buildCoachContext } from './coach-context'
 import { planWeekSessions } from '@/ai/flows/plan-week-sessions-flow'
 import { assignSessionDates, assignSessionDatesByAvailability, stripWeekdayMentions, type PlanWeek, type WeekdayAvailabilityMinutes } from './training-plan-types'
+import { applyPreRaceIntensityGuard } from './plan-calendar-types'
+import { goalAnchorDate } from './coach-memory-types'
 import { recentStrengthSessionPatterns } from './strength-session-plan-types'
 import { validateStrengthSession, describeBlockedStrengthChecks, MAX_STRENGTH_GENERATION_ATTEMPTS } from '@/domain/cycling/validation/strengthSessionValidator'
 import { describeActionDispatchError } from '@/lib/utils'
@@ -207,9 +209,41 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
           ? assignSessionDatesByAvailability(week, sessionsWithValidation, weeklyAvailability as WeekdayAvailabilityMinutes)
           : assignSessionDates(week, sessionsWithValidation)
 
-        const weeks = activePlan.weeks.map((w) =>
-          w.weekNumber === week.weekNumber ? { ...w, sampleSessions: datedSessions } : w
-        )
+        // Retour utilisateur, capture d'écran à l'appui : une séance
+        // vélo très intense (classée Seuil/VO2max) tombait la veille d'un
+        // objectif daté — aucune des étapes ci-dessus (planWeekSessions,
+        // assignSessionDates[ByAvailability]) n'a jamais la date ET le
+        // contenu d'un objectif en main au même moment, voir
+        // plan-calendar-types.ts pour le détail. Garde-fou déterministe
+        // APRÈS que les séances ont leur date réelle : tente une
+        // permutation mécanique avec une séance plus facile de la même
+        // semaine, sinon ajoute un avertissement honnête aux notes de la
+        // semaine plutôt que de laisser passer silencieusement.
+        const datedGoals = memory.goals
+          .filter((g) => goalAnchorDate(g) != null)
+          .map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
+        const intensityGuard = applyPreRaceIntensityGuard(datedSessions, datedGoals)
+
+        if (intensityGuard.swaps.length > 0) {
+          toast({
+            title: 'Séance(s) replanifiée(s) pour respecter l\'affûtage',
+            description: intensityGuard.swaps
+              .map((s) => `"${s.hardTitle}" déplacée au ${s.newHardDate} (permutée avec "${s.easyTitle}", désormais le ${s.newEasyDate}) — avant ${s.eventName}.`)
+              .join(' '),
+          })
+        }
+
+        const weeks = activePlan.weeks.map((w) => {
+          if (w.weekNumber !== week.weekNumber) return w
+          const updated: PlanWeek = { ...w, sampleSessions: intensityGuard.sessions }
+          if (intensityGuard.warnings.length > 0) {
+            const warningText = intensityGuard.warnings
+              .map((wn) => `⚠️ "${wn.title}" (${wn.date}) reste classée intense à J-${wn.daysBeforeGoal} de ${wn.eventName} — aucune séance plus facile disponible cette semaine pour permuter.`)
+              .join(' ')
+            updated.notes = w.notes ? `${w.notes} ${warningText}` : warningText
+          }
+          return updated
+        })
         const ref = doc(db, `users/${user.uid}/trainingPlans/${activePlan.id}`)
         try {
           await updateDoc(ref, { weeks })

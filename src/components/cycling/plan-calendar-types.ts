@@ -22,9 +22,10 @@
 // re-téléchargé pour l'occasion. Le détail par seconde reste consultable en
 // ouvrant la sortie (RideAnalysisDialog, déjà existant), pas dupliqué ici.
 
+import { addDays, differenceInCalendarDays, format } from 'date-fns'
 import { POWER_ZONES } from '@/components/coach/ride-analysis-types'
 import { bestAverageWatts, type PowerFieldsLike, type IntervalsActivity } from '@/lib/intervals-api'
-import type { PlanWeekSessionWithValidation, SessionCompletion } from './training-plan-types'
+import type { PlanGoalForTapering, PlanWeekSessionWithValidation, SessionCompletion } from './training-plan-types'
 
 export interface WorkoutProfileStep {
   durationSeconds: number
@@ -240,4 +241,135 @@ export function sessionZone(
   }
   const avg = averageIntensityPct(parseStructuredWorkoutProfile(session.structuredWorkout))
   return avg != null ? zoneForPct(avg) : null
+}
+
+// ── Garde-fou pré-objectif : séance intense trop proche d'une échéance ──
+//
+// Retour utilisateur, capture d'écran à l'appui : une séance "Grimpeur
+// raide très spécifique Millars" (classée Seuil/VO2max) programmée le
+// jour AVANT l'objectif daté "Millars". Root cause structurelle : aucune
+// des 3 étapes qui composent une semaine n'a JAMAIS à la fois le contenu
+// ET la date réelle d'un objectif en main au même moment —
+// trainingPlanGeneration ne connaît que phase/focus par semaine ;
+// planWeekSessions compose le contenu des séances mais ne reçoit même pas
+// la date de l'objectif en input ; assignSessionDates[ByAvailability] (ci-
+// dessus) attribue les dates par bin-packing mécanique sur la durée, sans
+// aucune connaissance des objectifs. Même discipline "une règle de prompt
+// seule n'est jamais une garantie" déjà actée pour
+// stripWeekdayMentions/flagFtpTestWeek (training-plan-types.ts) : ce
+// garde-fou tourne APRÈS que les séances ont leur date réelle (voir
+// use-generate-week-sessions.ts), jamais un appel IA.
+
+/** Dernier jour avant l'objectif où une séance à haute intensité est à éviter — convention produit (taper minimal), pas une valeur sourcée. */
+const PRE_RACE_PROTECTED_DAYS = 2
+/** Seuil (Z4, ≥90% FTP) et au-dessus = "intense/spécifique" pour ce garde-fou. */
+const PRE_RACE_HARD_ZONE_THRESHOLD = 4
+
+export interface PreRaceSwap {
+  hardTitle: string
+  easyTitle: string
+  eventName: string
+  /** Nouvelle date de la séance intense — celle qu'occupait la séance facile avant permutation. */
+  newHardDate: string
+  /** Nouvelle date de la séance facile — celle qu'occupait la séance intense avant permutation, juste avant l'objectif. */
+  newEasyDate: string
+}
+
+export interface PreRaceWarning {
+  title: string
+  date: string
+  eventName: string
+  daysBeforeGoal: number
+}
+
+export interface PreRaceIntensityResult {
+  sessions: PlanWeekSessionWithValidation[]
+  swaps: PreRaceSwap[]
+  warnings: PreRaceWarning[]
+}
+
+function plannedZone(structuredWorkout: string | undefined | null): ZoneInfo | null {
+  const avg = averageIntensityPct(parseStructuredWorkoutProfile(structuredWorkout))
+  return avg != null ? zoneForPct(avg) : null
+}
+
+/**
+ * Pour chaque objectif daté, vérifie qu'aucune séance vélo classée Z4
+ * (Seuil) ou au-dessus ne tombe dans les `PRE_RACE_PROTECTED_DAYS` derniers
+ * jours avant son échéance. Si c'est le cas, tente une permutation
+ * MÉCANIQUE (jamais un appel IA) avec une autre séance vélo de la MÊME
+ * semaine, hors de toute fenêtre protégée et elle-même classée facile
+ * (< Z4) — la séance intense recule, la séance facile prend sa place juste
+ * avant l'objectif (le principe même de l'affûtage). Parmi les candidates
+ * éligibles, priorise celle datée le plus tôt dans la semaine (recul
+ * maximal) ; une candidate déjà utilisée comme remplaçante n'est jamais
+ * réutilisée une deuxième fois. Sans candidate éligible (toutes les autres
+ * séances vélo de la semaine sont elles aussi intenses, ou il n'y en a
+ * qu'une), remonte un avertissement honnête plutôt que de forcer une
+ * permutation qui déplacerait juste le problème ailleurs dans la semaine.
+ */
+export function applyPreRaceIntensityGuard(
+  sessions: PlanWeekSessionWithValidation[],
+  goals: PlanGoalForTapering[]
+): PreRaceIntensityResult {
+  const working = sessions.map((s) => ({ ...s }))
+  const swaps: PreRaceSwap[] = []
+  const warnings: PreRaceWarning[] = []
+  const usedAsDonor = new Set<number>()
+
+  for (const goal of goals) {
+    // Fenêtre où une séance DURE est signalée (J-1..J-N, jamais le jour de
+    // l'objectif lui-même — une séance CE jour-là est une autre question,
+    // hors scope de ce garde-fou).
+    const protectedDates = new Set<string>()
+    for (let d = 1; d <= PRE_RACE_PROTECTED_DAYS; d++) {
+      protectedDates.add(format(addDays(new Date(`${goal.anchorDate}T00:00:00`), -d), 'yyyy-MM-dd'))
+    }
+    // Fenêtre où on ne va JAMAIS chercher une séance "facile" à donner — en
+    // plus de la fenêtre protégée, le jour de l'objectif lui-même (on ne
+    // veut jamais déplacer la séance dure VERS le jour de la course).
+    const donorExcludedDates = new Set([...protectedDates, goal.anchorDate])
+
+    working.forEach((session, index) => {
+      if (session.sessionKind === 'strength' || !session.date || !protectedDates.has(session.date)) return
+      const zone = plannedZone(session.structuredWorkout)
+      if (!zone || zone.zone < PRE_RACE_HARD_ZONE_THRESHOLD) return
+
+      const daysBeforeGoal = differenceInCalendarDays(new Date(`${goal.anchorDate}T00:00:00`), new Date(`${session.date}T00:00:00`))
+
+      const eligible = working
+        .map((s, i) => ({ s, i }))
+        .filter(({ s, i }) =>
+          i !== index &&
+          s.sessionKind !== 'strength' &&
+          !!s.date &&
+          !donorExcludedDates.has(s.date) &&
+          !usedAsDonor.has(i) &&
+          (plannedZone(s.structuredWorkout)?.zone ?? 1) < PRE_RACE_HARD_ZONE_THRESHOLD
+        )
+        .sort((a, b) => a.s.date!.localeCompare(b.s.date!))
+
+      const donor = eligible[0]
+      if (!donor) {
+        warnings.push({ title: session.title, date: session.date, eventName: goal.eventName, daysBeforeGoal })
+        return
+      }
+
+      const hardDate = session.date
+      const easyDate = donor.s.date!
+      working[index] = { ...working[index], date: easyDate }
+      working[donor.i] = { ...working[donor.i], date: hardDate }
+      usedAsDonor.add(donor.i)
+
+      swaps.push({
+        hardTitle: session.title,
+        easyTitle: donor.s.title,
+        eventName: goal.eventName,
+        newHardDate: easyDate,
+        newEasyDate: hardDate,
+      })
+    })
+  }
+
+  return { sessions: working, swaps, warnings }
 }
