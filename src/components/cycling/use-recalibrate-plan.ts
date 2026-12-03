@@ -141,7 +141,8 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
           phase: w.phase,
           focus: w.focus,
           targetWeeklyMinutes: w.targetWeeklyMinutes,
-          notes: w.notes,
+          // ?? undefined — voir le même commentaire dans use-generate-week-sessions.ts
+          notes: w.notes ?? undefined,
         })),
         training: athlete.isConfigured && athlete.data ? {
           ctl: athlete.data.ctl,

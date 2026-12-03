@@ -5559,6 +5559,95 @@ déjà testées ailleurs) — 1063/1063 tests inchangés, tsc/eslint/build clean
 comme nouvelle route dans `next build`). **Non vérifié à l'écran** (même limite `favicon.ico`
 documentée partout ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel.
 
+## Bug réel corrigé : génération du plan échouait quand musculation + plusieurs objectifs sélectionnés (`notes`/`targetStrengthMinutes: null`)
+
+Retour utilisateur, capture d'écran du formulaire "Nouveau plan" à l'appui (5 objectifs datés
+cochés, musculation incluse à 60 min/semaine) : "il y a un problème pour générer le plan." Diagnostic
+mené par lecture de code (pas de reproduction possible dans ce sandbox, aucune `ANTHROPIC_API_KEY`) :
+même famille de bug déjà rencontrée et corrigée DEUX fois pour `plan-week-sessions-flow.ts`
+(`restSeconds`, puis `repsMin`/`repsMax`, voir plus haut) — jamais encore vérifiée sur
+`training-plan-generation-flow.ts`, le flow qui génère le SQUELETTE du plan (une semaine entière à la
+fois, voir "Plan préparé d'avance" plus haut).
+
+**Root cause** — `weeks[].notes`/`weeks[].targetStrengthMinutes` (`TrainingPlanGenerationOutputSchema`)
+étaient `z.string().optional()`/`z.number().optional()` : requis-ou-absent, jamais `null`. Or le
+modèle répond parfois explicitement `null` pour dire "rien à signaler cette semaine" plutôt que
+d'omettre la clé — surtout probable ici avec musculation activée (`targetStrengthMinutes` doit
+redescendre à 0/absent en taper/peak, voir STRENGTH_TRAINING_GUIDANCE) et 5 objectifs à périodiser
+(plus de semaines "neutres" sans note particulière). `mergePlanWeeks()` (`training-plan-types.ts`)
+traitait déjà `null` correctement des deux côtés (`if (c?.notes)`/`!= null`) — seul le PARSING Zod en
+amont, avant même d'atteindre ce code, faisait échouer la génération ENTIÈRE du plan pour un seul
+champ mineur d'une seule semaine.
+
+**Correctif** — `notes`/`targetStrengthMinutes` passent à `.nullable().optional()`, gabarit JSON du
+prompt aligné (`"notes": "texte ou null"`, `"targetStrengthMinutes": "nombre ou null"`, même
+convention que les autres champs nullables de ce projet). `PlanWeekContent.notes`/
+`targetStrengthMinutes` élargis à `| null` en miroir (sinon `mergePlanWeeks(skeleton, output.weeks)`
+ne type-check plus) — valeur réelle jamais `null` en pratique une fois mergée (`mergePlanWeeks` le
+filtre déjà), juste un type plus large à ce point. Deux call sites qui passaient `week.notes`/
+`week.targetStrengthMinutes` tels quels à un schéma d'INPUT non-nullable d'un autre flow
+(`planWeekSessions` via `use-generate-week-sessions.ts`, `trainingPlanRecalibration` via
+`use-recalibrate-plan.ts`) corrigés par un simple `?? undefined` au point d'appel — même raison,
+jamais une valeur réellement `null` côté ces flows-là non plus.
+
+Tests (`training-plan-generation-output.test.ts`, nouveau — même patron `satisfies`-le-vrai-schéma
+que les fixtures `restSeconds`/`repsMin`/`repsMax` : un plan de 3 semaines avec `notes`/
+`targetStrengthMinutes: null` sur plusieurs semaines, vérifié à la fois à la compilation et via
+`mergePlanWeeks()`) — 1065/1065 au total, tsc/eslint/build clean. Comme pour les correctifs
+précédents de cette même famille de bug, invérifiable en conditions réelles dans ce sandbox (pas
+d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à la prochaine génération réelle d'un plan
+avec musculation activée.
+
+## Génération du plan : analyse de l'historique réel des 90 derniers jours
+
+Retour utilisateur : "il sera valuable pour l'IA de d'abord faire une analyse coach détaillée des (3
+mois?) d'activités de l'utilisateur stockées dans Intervals.ICU ; en revoyant la performance, les
+intervalles, la quantité, et tout autre donnée qui pourrait être utile à la préparation du plan."
+Avant ce chantier, `trainingPlanGeneration` ne recevait qu'un INSTANTANÉ du jour (CTL/ATL/TSB/FTP,
+voir `training` dans use-training-plan.ts) — jamais la TRAJECTOIRE réelle des mois précédents : un
+athlète qui roule peu depuis plusieurs semaines et un athlète qui vient d'enchaîner un gros bloc de
+charge recevaient la même semaine 1 si leur CTL du jour se ressemblait, alors que la progression
+soutenable depuis ces deux points de départ n'a rien à voir.
+
+**Portée volontairement MACRO, pas une analyse sortie par sortie** — à ce niveau (périodisation de
+plusieurs mois), une analyse approfondie de CHAQUE sortie (flux watts/FC seconde par seconde,
+durabilité, découplage...) serait à la fois hors de portée (90 jours × un flux par sortie =
+potentiellement des centaines d'appels réseau) et hors sujet : c'est déjà le rôle de `rideAnalysis`
+(une sortie à la fois, depuis le Journal). `buildTrainingHistorySummary()`/
+`formatTrainingHistoryForPrompt()` (`training-history-types.ts`, purs/testés, nouveau fichier)
+agrègent plutôt les champs DÉJÀ chargés en liste (jamais un flux) — même discipline que
+`summarizeRecentSessions` (daily-workout-types.ts, fenêtre de 7 jours), étendue à 90 jours et réduite
+à des agrégats plutôt qu'une liste brute (90 lignes dans un prompt serait illisible) : nombre de
+sorties/heures totales/moyenne hebdo réelle, sortie la plus longue, tendance de volume (1ère vs 2e
+moitié de la fenêtre), répartition du temps par zone Coggan (`completedRideZone()`,
+`plan-calendar-types.ts` — même classification que le calendrier du plan, jamais une deuxième table)
++ nombre de sorties en zone Seuil ou au-dessus, RPE moyen déclaré, % de sorties avec un retour
+(RPE/Feel) renseigné. Musculation (`isReimportedStrengthActivityType`) explicitement exclue — ce
+résumé nourrit la périodisation CYCLISTE, une séance de force n'a pas sa place dans ce calcul.
+
+**Zéro fetch réseau supplémentaire** — `useActivities()` (`use-intervals.tsx`) lit un contexte déjà
+synchronisé sur `ACTIVITIES_WINDOW_DAYS = 90` (exactement la fenêtre demandée par l'utilisateur) :
+`use-training-plan.ts` ajoute juste une deuxième lecture filtrée de ce même contexte
+(`recentHistoryActivities`, bornes fixes aujourd'hui-90j, indépendante de l'existence d'un plan actif
+— nécessaire dès la création du tout premier plan), jamais une deuxième synchro.
+
+**Flow** — nouveau champ optionnel `recentTrainingHistory` (texte déjà formaté, même convention que
+`coachContext`) sur `TrainingPlanGenerationInputSchema`, nouvelle section de prompt "HISTORIQUE
+D'ENTRAÎNEMENT RÉCENT" et un nouveau principe de périodisation explicite : calibrer la semaine 1 sur
+le volume RÉEL récent plutôt que sur `weeklyAvailableMinutes` directement (jamais un saut direct à la
+cible), ne pas empiler une deuxième progression sur une tendance de volume déjà en hausse, et ne pas
+prescrire un démarrage intense en phase build si peu de sorties récentes sont en zone Seuil ou
+au-dessus. Absent (pas de signal) si aucune activité sur la fenêtre — le prompt retombe alors
+explicitement sur CTL/ATL/TSB/FTP comme avant ce chantier.
+
+Tests (`training-history-types.test.ts`, 8 nouveaux : liste vide, agrégation complète croisée à la
+main, exclusion hors-fenêtre, exclusion musculation, tendance increasing/decreasing/stable,
+répartition par zone absente sans FTP/puissance, les deux branches de `formatTrainingHistoryForPrompt`)
+— 1073/1073 au total, tsc/eslint/build clean. Comme pour les autres enrichissements de prompt de ce
+fichier, le calcul lui-même est garanti par construction (logique pure testée) mais son EFFET réel
+sur la périodisation proposée par le modèle reste invérifiable dans ce sandbox (pas
+d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à la prochaine génération réelle d'un plan.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

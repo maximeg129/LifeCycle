@@ -113,9 +113,14 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
           phase: week.phase,
           focus: week.focus,
           targetWeeklyMinutes: week.targetWeeklyMinutes,
-          targetStrengthMinutes: week.targetStrengthMinutes,
+          // ?? undefined : PlanWeek.targetStrengthMinutes/notes admettent `null`
+          // depuis le correctif du schéma de sortie de trainingPlanGeneration
+          // (voir training-plan-types.ts) — jamais réellement stocké `null` en
+          // pratique (mergePlanWeeks filtre déjà ce cas), juste un type plus
+          // large à ce point. planWeekSessions n'accepte que `number|undefined`.
+          targetStrengthMinutes: week.targetStrengthMinutes ?? undefined,
           recentStrengthPatterns: previousStrengthPatterns,
-          notes: week.notes,
+          notes: week.notes ?? undefined,
           training: athlete.isConfigured && athlete.data ? {
             ctl: athlete.data.ctl,
             atl: athlete.data.atl,

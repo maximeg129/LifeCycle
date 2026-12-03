@@ -194,9 +194,10 @@ export default function MethodologyPage() {
                 <p className="font-medium mb-1">1. Deux sources d&apos;entrée</p>
                 <p className="text-muted-foreground">
                   Ce que l&apos;app sait déjà (forme CTL/ATL/TSB, récupération fusionnée Intervals.icu + saisie
-                  manuelle, mémoire coach — objectifs/blessures/style de vie, bibliothèque de sources) et ce que
-                  vous choisissez explicitement (objectifs datés sélectionnés pour ce plan, disponibilité
-                  hebdomadaire par jour).
+                  manuelle, mémoire coach — objectifs/blessures/style de vie, bibliothèque de sources, et un
+                  résumé agrégé de vos ~90 derniers jours de sorties réelles — volume, tendance, répartition
+                  par zone d&apos;intensité, RPE moyen) et ce que vous choisissez explicitement (objectifs datés
+                  sélectionnés pour ce plan, disponibilité hebdomadaire par jour).
                 </p>
               </div>
               <div>
@@ -212,9 +213,13 @@ export default function MethodologyPage() {
                 <p className="text-muted-foreground">
                   Un seul appel IA attribue phase (base/build/peak/taper/recovery), focus et volume cible à
                   chaque semaine de tout le plan, en tenant compte de tous les objectifs sélectionnés
-                  (affûtage avant chaque échéance datée, reconstruction entre deux). Le contenu détaillé
-                  d&apos;une semaine (les séances concrètes) n&apos;est lui composé qu&apos;à la demande, une semaine à
-                  la fois — jamais tout le plan d&apos;un coup, pour ne jamais multiplier les appels IA inutiles.
+                  (affûtage avant chaque échéance datée, reconstruction entre deux) ET de votre historique
+                  récent réel : la semaine 1 part de votre volume réellement roulé ces 90 derniers jours
+                  plutôt que de sauter directement à la disponibilité visée, et une progression déjà en
+                  cours ou une intensité récente faible ajustent la montée en charge proposée. Le contenu
+                  détaillé d&apos;une semaine (les séances concrètes) n&apos;est lui composé qu&apos;à la demande, une
+                  semaine à la fois — jamais tout le plan d&apos;un coup, pour ne jamais multiplier les appels
+                  IA inutiles.
                 </p>
               </div>
               <div>
