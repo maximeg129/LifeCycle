@@ -5648,6 +5648,125 @@ fichier, le calcul lui-même est garanti par construction (logique pure testée)
 sur la périodisation proposée par le modèle reste invérifiable dans ce sandbox (pas
 d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à la prochaine génération réelle d'un plan.
 
+## Analyse de sortie — niveau coach professionnel (chantier en 6 étapes)
+
+Retour utilisateur, cadrage complet fourni en une fois : "This app pulls an athlete's data from
+the Intervals.icu API... When an activity is submitted, an AI produces an analysis. The current
+analysis is too shallow. I want it to read like a review from an experienced road-cycling coach
+(WorldTour/Conti level)... Readers: the athlete AND/OR their human coach. The output must work for
+both." Six étapes explicitement demandées (explorer d'abord, construire la couche de données,
+pré-calculer les métriques déterministes, réécrire le prompt, renvoyer une sortie structurée
+double-lecture, tester avec 6 scénarios) — **"Propose your plan and file changes before
+implementing"** respecté : exploration complète du pipeline existant d'abord (`ride-analysis-
+flow.ts`/`use-ride-analysis.ts`/`intervals-api.ts`/la gouvernance `buildSystemPrompt`/
+`withCoachOutputContract`/les garde-fous CI `evidence/ci-guardrails.test.ts`/`docs/
+OPEN_QUESTIONS.md`), puis `AskUserQuestion` (4 questions d'architecture-fit) avant tout code.
+
+**Décisions utilisateur (`AskUserQuestion`)** : (1) backend + UI dans la MÊME PR, pas de phasage ;
+(2) ajouter les deux nouveaux endpoints Intervals.icu (intervalles auto-détectés, calendrier),
+vérifiés via une route de debug temporaire ; (3) retenter le sourcing de R15 (constante de temps de
+reconstitution W′, Skiba 2012) par triangulation web plutôt que de se contenter du modèle
+dépletion-seule déjà en place ; (4) étendre le webhook automatique au même niveau de détail que le
+chemin manuel, pas seulement la version "légère" existante.
+
+**1. R15 enfin sourcée** (`evidence/constants.ts`) — `W_PRIME_RECONSTITUTION_CONSTANT` passe de
+`pending` à `sourced` : τ = 546·e^(−0,01·D_CP) + 316. Même méthode déjà établie pour
+`TEN_HAAF_COEFFICIENTS` (accès direct au papier MSSE bloqué par le proxy réseau du sandbox) —
+triangulé via 4 sources web indépendantes qui reproduisent EXACTEMENT les 3 mêmes constantes : une
+revue Sports Medicine sur le concept CP, la documentation du package R `trackeR`
+(`Wprime()`, forme littérale identique), un papier PMC 2025 sur la reconstitution bi-exponentielle,
+et — le signal le plus fort — Mark Liversedge (développeur principal de GoldenCheetah, qui
+implémente ce même modèle) confirmant explicitement sur la liste de diffusion GoldenCheetah que ces
+3 constantes "are all derived from experiment and test performed during the research... the only
+moving part is DCP". `criticalPower.ts` : `wPrimeReconstitutionTauSeconds()` (remplace l'ancien
+`wPrimeReconstitutionRate()` qui levait systématiquement) + `computeWPrimeBalance()` (modèle intégral
+complet — déplétion pure au-dessus de CP, reconstitution exponentielle réelle en dessous, τ recalculé
+à chaque échantillon depuis le D_CP de cet instant) + `summarizeWPrimeMatches()` ("allumettes
+brûlées" — détection de front descendant sous un seuil, `W_PRIME_MATCH_THRESHOLD_PCT = 25%`,
+explicitement une CONVENTION produit héritée de l'outillage grand public TrainingPeaks/WKO, jamais
+un seuil sourcé par Skiba lui-même).
+
+**2. Nouvelle surface API Intervals.icu** (`intervals-api.ts`) — `getActivityWithLaps()`
+(`?intervals=true`, intervalles auto-détectés par Intervals.icu lui-même, distinct du découpage
+séquentiel vs script prévu déjà en place) et `getEvents()` (`GET /events`, calendrier — retrouve une
+séance planifiée DIRECTEMENT sur Intervals.icu par l'athlète ou un coach humain, jamais vue par
+cette app jusqu'ici qui ne lisait que son propre Firestore). `lthr`/`max_hr` (déjà typés sur
+`sportSettings` mais jamais extraits) remontés dans `IntervalsAthlete`. `IntervalsActivity` gagne
+`description`/`icu_pm_cp`/`icu_pm_w_prime`/`icu_pm_p_max`/`icu_pm_ftp` (le modèle de puissance PROPRE
+à Intervals.icu, calculé en continu sur toute la courbe réelle de l'athlète — plus robuste que la
+régression à 2-3 points de ce projet) et `IntervalsWellness` gagne `soreness`/`stress`. **Champs
+best-effort, confiance variable** (voir les commentaires dans `intervals-api.ts`) — confirmés via
+triangulation forum/community/GoldenCheetah, jamais la doc officielle (bloquée depuis ce sandbox,
+même limite documentée partout ailleurs dans ce fichier pour intervals.icu).
+
+**⚠️ Route de debug temporaire, à utiliser puis supprimer** (`/api/intervals/debug`) — même patron
+que les routes de debug historiques de ce projet (`/api/debug/anthropic`, `/debug-headers`) : `GET
+/api/intervals/debug?activityId=<id>` (en-têtes `x-intervals-athlete-id`/`x-intervals-api-key`)
+dump les réponses BRUTES des nouveaux endpoints pour confirmer ou corriger les champs best-effort
+ci-dessus contre un vrai compte. **À déclencher une fois par l'utilisateur après déploiement, puis à
+supprimer** — jamais laissée en prod au-delà de cette vérification.
+
+**3. Nouveau module de métriques déterministes** (`domain/cycling/metrics/pro-ride-analysis.ts`,
+pur/testé, 36 tests) — facteur d'efficience (NP/FC) + tendance 28j ; comparaison de la courbe de
+puissance de la sortie aux meilleurs 28j/90j (`getPowerCurve('28d'|'90d')`, nouveau paramètre sur la
+route déjà existante) avec détection de nouveau record ; distribution de cadence (paliers
+descriptifs, convention) ; profil de couple montées (pente ≥3%) vs plat (≤1%, convention) depuis
+les flux altitude/distance (ajoutés à la requête streams) ; délai FC vs puissance par
+cross-corrélation ; ramp rate CTL 7j/28j ; distribution d'intensité 7j/28j
+(polarisée/pyramidale/seuil-lourde/équilibrée, bornes IF reprises du modèle 3-zones déjà sourcé R18
+plutôt qu'inventées) ; marqueurs de récupération vs ligne de base (HRV/FC repos/sommeil, ancrés sur
+la date DE LA SORTIE, jamais "aujourd'hui" calendaire) ; signaux de qualité de donnée (pic de
+puissance implausible, coupure FC, cadence absente, FTP figée ≥8 semaines, divergence eFTP vs FTP
+réglée) ; score de compliance au plan (0-100, convention pondérée durée/charge/intervalles). Le
+gouverneur de charge interne (monotonie/strain, R21, déjà sourcé) est RÉUTILISÉ tel quel côté client,
+jamais recalculé — voir le point 5 pour pourquoi le webhook ne le reproduit pas.
+
+**4. Prompt et schéma de sortie réécrits** (`ride-analysis-flow.ts`) — raisonnement en 8 étapes
+explicites (intention → exécution → réponse physiologique → signaux de performance → charge/
+récupération → voix de l'athlète → sanity-check zones/réglages → recommandations), traduit du
+cadrage utilisateur. Nouveau schéma de sortie (`withCoachOutputContract`, toujours composé avec le
+socle maison verdict/summary/recommendation/reasons/uncertainty — jamais contourné, même pour ce
+chantier) : `headline`/`sessionScore`/`narrative` (voix coach, pour l'athlète) + `coachDetail` (8
+sections structurées findings+metrics : intentAndCompliance/powerAndPacing/
+heartRateAndEfficiency/cadenceAndTechnique/loadAndFatigue/recoveryAndWellness/
+athleteFeedbackResponse/dataQualityAndSettings) + `flags` (info/watch/action) + `recommendations` +
+`questionsForAthlete` (0-3) + `missingData`. Noms de champs en camelCase (convention TypeScript déjà
+en place dans toute l'app — `adjustedFromPlan`, `windAdvice`...) plutôt que le snake_case du cadrage
+original, sémantique identique. Règle explicite douleur/blessure/maladie → `verdict: 'block'` +
+`flags` sévérité `action`, sans jamais diagnostiquer ; règle langue — répond dans la langue de
+l'athlète si ses notes ne sont pas en français (seule exception à la règle habituelle "tout en
+français" de cette app, cohérente avec la demande explicite du cadrage).
+
+**5. Chemin webhook mis à niveau** (`/api/intervals/webhook/route.ts`) — décision utilisateur
+explicite : calcule désormais le MÊME niveau de détail que le chemin client manuel pour tout ce qui
+est reproductible via Admin SDK/IntervalsService (flux complet, intervalles auto-détectés,
+durabilité, découplage, cadence/couple, délai FC, efficience+tendance, courbe de puissance 28j/90j,
+W′ balance, ramp rate, distribution d'intensité, récupération vs ligne de base, signaux de qualité,
+compliance au plan, historique 28j + 7 prochains jours planifiés). **Reste volontairement réduit**
+(documenté, pas silencieux) sur UN seul point : `kjBudget`/`governorStatus`/`monotony`/`strain`
+restent omis — le gouverneur de charge interne combine plusieurs semaines de wellness/activités ET
+le feedback RPE local (`sessionFeedback`, une collection distincte avec sa propre logique de fusion)
+que dupliquer fidèlement sans supervision possible dans ce sandbox reste jugé trop risqué pour un
+gain marginal. L'athlète garde "Régénérer" dans le Journal pour cette dernière miette.
+
+**6. UI double-lecture** (`ride-analysis-dialog.tsx`) — pill-switcher Athlète/Coach dans la carte
+"Analyse du coach" : vue Athlète (score + justification, `narrative` en paragraphes, flags
+compacts, recommandations, questions du coach) ; vue Coach (les 8 sections en `Accordion`
+findings+metrics, flags complets, recommandations avec rationale, données manquantes). Les deux
+vues lisent la MÊME réponse (`RideAnalysisOutput`), jamais un deuxième appel.
+
+**Tests** (`pro-ride-analysis.test.ts` 36 ; `criticalPower.test.ts` +12 ;
+`ride-analysis-fixtures.test.ts`, nouveau — les 6 scénarios requis par le cadrage : séance structurée
+avec plan, sortie d'endurance libre, course, séance home trainer ERG, sortie sans capteur de
+puissance, note mentionnant douleur/maladie, chacun avec un input ET un output plausibles satisfaisant
+les vrais schémas Zod + des assertions ciblées sur la forme attendue) — 1126/1126 au total,
+tsc/eslint/build clean. **Invérifiable en conditions réelles depuis ce sandbox** (pas
+d'`ANTHROPIC_API_KEY`, accès réseau à intervals.icu bloqué) — les sorties des 6 fixtures sont
+rédigées à la main pour illustrer la forme/qualité attendue, jamais une garantie de ce que le modèle
+produira mot pour mot. À confirmer par l'utilisateur : (1) en déclenchant `/api/intervals/debug` une
+fois après déploiement pour valider les champs best-effort, puis en supprimant cette route ; (2) à la
+prochaine analyse réelle d'une sortie.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

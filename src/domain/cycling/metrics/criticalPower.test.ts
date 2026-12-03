@@ -3,7 +3,9 @@ import {
   fitCriticalPower,
   wPrimeDepletionRateWatts,
   computeWPrimeBalanceDepletionOnly,
-  wPrimeReconstitutionRate,
+  wPrimeReconstitutionTauSeconds,
+  computeWPrimeBalance,
+  summarizeWPrimeMatches,
 } from './criticalPower'
 
 // Points générés exactement depuis le modèle hyperbolique R14 avec
@@ -105,10 +107,86 @@ describe('computeWPrimeBalanceDepletionOnly', () => {
   })
 })
 
-describe('wPrimeReconstitutionRate', () => {
-  // Le garde-fou demandé explicitement : jamais de valeur inventée tant
-  // que R15 (constante de temps de Skiba 2012) n'a pas été extraite.
-  it('always throws today — W_PRIME_RECONSTITUTION_CONSTANT is still pending', () => {
-    expect(() => wPrimeReconstitutionRate(300, 100)).toThrowError(/R15/)
+describe('wPrimeReconstitutionTauSeconds', () => {
+  // R15 désormais sourcée (triangulation web) — τ = 546·e^(−0.01·DCP) + 316.
+  it('matches the published formula for a given DCP', () => {
+    // CP=300, récupération à 100W → DCP=200 → τ = 546·e^(-2) + 316 ≈ 389.9
+    const tau = wPrimeReconstitutionTauSeconds(300, 100)
+    expect(tau).toBeCloseTo(546 * Math.exp(-0.01 * 200) + 316, 5)
+  })
+
+  it('is shorter (faster reconstitution) the lower the recovery power — bigger DCP', () => {
+    const tauAtRest = wPrimeReconstitutionTauSeconds(300, 0) // DCP=300
+    const tauNearCp = wPrimeReconstitutionTauSeconds(300, 280) // DCP=20
+    expect(tauAtRest).toBeLessThan(tauNearCp)
+  })
+
+  it('clamps DCP at 0 for a "recovery" power at or above CP — never a negative DCP', () => {
+    const atCp = wPrimeReconstitutionTauSeconds(300, 300)
+    const aboveCp = wPrimeReconstitutionTauSeconds(300, 350)
+    expect(atCp).toBe(aboveCp)
+    expect(atCp).toBeCloseTo(546 + 316, 5) // DCP=0 -> e^0=1
+  })
+})
+
+describe('computeWPrimeBalance — full Skiba integral model', () => {
+  it('depletes exactly like the depletion-only model while above CP', () => {
+    const watts = new Array(5).fill(500)
+    const balance = computeWPrimeBalance(watts, 300, 20000)
+    const depletionOnly = computeWPrimeBalanceDepletionOnly(watts, 300, 20000)
+    expect(balance).toEqual(depletionOnly)
+  })
+
+  it('actually recovers under CP, unlike the depletion-only model', () => {
+    const watts = [500, 500, ...new Array(60).fill(100)] // effort puis 60s de récup à 100W (CP=300)
+    const balanceFull = computeWPrimeBalance(watts, 300, 20000)
+    const balanceDepletionOnly = computeWPrimeBalanceDepletionOnly(watts, 300, 20000)
+    expect(balanceFull[balanceFull.length - 1]).toBeGreaterThan(balanceDepletionOnly[balanceDepletionOnly.length - 1])
+    expect(balanceFull[balanceFull.length - 1]).toBeGreaterThan(balanceFull[1]) // remonté depuis le creux
+  })
+
+  it('never exceeds W′max even after a long rest', () => {
+    const watts = new Array(600).fill(0) // 10 minutes à l'arrêt complet
+    const balance = computeWPrimeBalance(watts, 300, 20000)
+    expect(Math.max(...balance)).toBeLessThanOrEqual(20000)
+    expect(balance[balance.length - 1]).toBeCloseTo(20000, 0)
+  })
+
+  it('a recovery near CP (small DCP) reconstitutes much slower than one at rest', () => {
+    const effort = new Array(30).fill(500) // vide une bonne partie du W′
+    const slowRecovery = computeWPrimeBalance([...effort, ...new Array(120).fill(280)], 300, 20000) // DCP=20
+    const fastRecovery = computeWPrimeBalance([...effort, ...new Array(120).fill(0)], 300, 20000) // DCP=300
+    expect(fastRecovery[fastRecovery.length - 1]).toBeGreaterThan(slowRecovery[slowRecovery.length - 1])
+  })
+})
+
+describe('summarizeWPrimeMatches', () => {
+  it('returns null for an empty balance series', () => {
+    expect(summarizeWPrimeMatches([], 20000)).toBeNull()
+  })
+
+  it('counts zero matches when the balance never crosses the 25% threshold', () => {
+    const balance = computeWPrimeBalance(new Array(10).fill(310), 300, 20000) // léger au-dessus de CP, jamais profond
+    const summary = summarizeWPrimeMatches(balance, 20000)
+    expect(summary!.matchesBurned).toBe(0)
+  })
+
+  it('counts exactly one match for one sustained deep effort, not one per second below the threshold', () => {
+    // 500W pendant 60s au-dessus de CP=300 -> 200J/s x 60 = 12000J consommés,
+    // solde min 8000J = 40% ... pousser plus loin pour franchir le seuil 25% (5000J).
+    const watts = new Array(90).fill(500) // 90 x 200 = 18000J consommés, solde min 2000J = 10%, bien sous 25%
+    const balance = computeWPrimeBalance(watts, 300, 20000)
+    const summary = summarizeWPrimeMatches(balance, 20000)
+    expect(summary!.matchesBurned).toBe(1)
+    expect(summary!.minBalancePct).toBeLessThan(25)
+  })
+
+  it('counts two distinct matches for two efforts separated by a real recovery back above threshold', () => {
+    const deepEffort = new Array(90).fill(500) // pousse sous 25%
+    const longRecovery = new Array(600).fill(0) // 10 min à l'arrêt, largement de quoi remonter au-dessus de 25%
+    const watts = [...deepEffort, ...longRecovery, ...deepEffort]
+    const balance = computeWPrimeBalance(watts, 300, 20000)
+    const summary = summarizeWPrimeMatches(balance, 20000)
+    expect(summary!.matchesBurned).toBe(2)
   })
 })

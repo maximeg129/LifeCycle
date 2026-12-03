@@ -30,6 +30,12 @@ interface IntervalsAthleteRaw {
   sportSettings?: Array<{
     types?: string[];
     ftp?: number;
+    // lthr/max_hr étaient déjà typés ici (jamais extraits jusqu'ici) —
+    // confirmés via un exemple réel de sportSettings posté sur le forum
+    // Intervals.icu ("lthr": 178, "max_hr": 192) et un client TypeScript
+    // tiers qui type les mêmes deux champs — pas la doc officielle
+    // elle-même (bloquée, voir plus haut dans ce fichier), mais deux
+    // sources indépendantes qui s'accordent.
     lthr?: number;
     max_hr?: number;
   }>;
@@ -51,6 +57,10 @@ export interface IntervalsAthlete {
   name?: string;
   ftp?: number;
   weight?: number;
+  /** Lactate threshold heart rate (bpm) — cycling sportSettings entry, see IntervalsAthleteRaw for the sourcing note. Chantier "Upgrade AI training-analysis" : alimente le HR-zones calc et le sanity-check "zones qui semblent fausses" sans jamais être affiché comme un chiffre absolu seul. */
+  lthr?: number;
+  /** Max HR (bpm) — même sportSettings entry que lthr. */
+  maxHr?: number;
   ctl?: number;
   atl?: number;
   tsb?: number;
@@ -105,6 +115,89 @@ export interface IntervalsActivity {
   icu_rpe?: number | null;
   perceived_exertion?: number | null;
   feel?: number | null;
+  // ⚠️ Champs ajoutés pour le chantier "Upgrade AI training-analysis" —
+  // confiance variable, à confirmer via le dump réel de /api/intervals/debug
+  // (voir ce fichier) avant de s'y fier à 100% :
+  // - `description` : écrit déjà de façon confirmée (createManualActivity
+  //   plus bas, kg_lifted/session_rpe cross-vérifiés via le schéma OpenAPI
+  //   public d'Intervals.icu — même objet Activity) — supposé symétrique en
+  //   lecture (même champ, mêmes deux sens), jamais vérifié en live.
+  // - `icu_pm_cp`/`icu_pm_w_prime`/`icu_pm_p_max` : le modèle de puissance
+  //   propre à Intervals.icu (CP/W′/puissance max théorique, "power model"),
+  //   recalculé en continu depuis TOUTE la courbe de puissance de
+  //   l'athlète — bien plus robuste que la régression à 2-3 points de ce
+  //   projet (fitCriticalPower). Noms confirmés par un post du forum
+  //   "Server side data model for scripts" (le même post indique qu'un
+  //   package npm officiel les documente désormais plus formellement, non
+  //   consulté depuis ce sandbox).
+  icu_pm_cp?: number | null;
+  icu_pm_w_prime?: number | null;
+  icu_pm_p_max?: number | null;
+  /** eFTP du modèle de puissance Intervals.icu — distinct de icu_ftp (FTP réglée par l'athlète), voir detectDataQualityFlags (pro-ride-analysis.ts) pour la comparaison des deux. */
+  icu_pm_ftp?: number | null;
+  description?: string | null;
+}
+
+/**
+ * Un intervalle/répétition tel que détecté AUTOMATIQUEMENT par Intervals.icu
+ * (son propre algorithme, distinct du découpage séquentiel synthétisé par
+ * cette app depuis le script prévu — voir interval-adherence-types.ts) —
+ * via `GET /activity/{id}?intervals=true`. ⚠️ Champs eux-mêmes
+ * BEST-EFFORT : confirmés uniquement via un post de forum communautaire
+ * décrivant un exemple de réponse (`average_watts` entier, `zone` entier,
+ * bornes min/max de zone), jamais la doc officielle (bloquée depuis ce
+ * sandbox) — à corriger contre un vrai dump avant de considérer ce type
+ * figé. Les champs qui ne sont pas directement utilisés dans cette app sont
+ * volontairement omis plutôt que deviné à l'aveugle.
+ */
+export interface IntervalsLap {
+  id?: number;
+  type?: string;
+  start_index?: number;
+  end_index?: number;
+  elapsed_time?: number;
+  moving_time?: number;
+  distance?: number;
+  average_watts?: number | null;
+  max_watts?: number | null;
+  average_heartrate?: number | null;
+  max_heartrate?: number | null;
+  average_cadence?: number | null;
+  zone?: number | null;
+  zone_min_watts?: number | null;
+  zone_max_watts?: number | null;
+  /** Vrai pour un intervalle de travail, faux pour une récupération — nom non confirmé, à vérifier contre un vrai dump. */
+  intensity?: string | null;
+}
+
+/** Réponse de GET /activity/{id}?intervals=true — même objet Activity, avec les intervalles en plus sous cette clé (nom de clé lui-même best-effort, voir IntervalsLap). */
+export interface IntervalsActivityWithLaps extends IntervalsActivity {
+  icu_intervals?: IntervalsLap[] | null;
+}
+
+/**
+ * Un événement du calendrier Intervals.icu (`GET /athlete/{id}/events`) —
+ * couvre les séances planifiées QUE L'ATHLÈTE A POSÉES DIRECTEMENT SUR
+ * INTERVALS.ICU (pas via cette app), invisibles jusqu'ici (cette app ne lit
+ * que son propre Firestore pour "la séance prévue du jour", voir
+ * use-ride-analysis.ts). Champs confirmés via la documentation communautaire
+ * du endpoint d'écriture symétrique déjà utilisé par cette app
+ * (createPlannedWorkout, même shape probable) + des posts de forum sur le
+ * endpoint de lecture — `category`/`oldest`/`newest` confirmés avec une
+ * bonne confiance (plusieurs sources indépendantes), le détail du script
+ * structuré en lecture (`description`) est une extrapolation symétrique du
+ * côté écriture, pas confirmée séparément.
+ */
+export interface IntervalsCalendarEvent {
+  id: number;
+  category?: string;
+  type?: string;
+  name?: string;
+  start_date_local?: string;
+  description?: string | null;
+  moving_time?: number | null;
+  /** Posé par Intervals.icu une fois l'événement rapproché d'une activité réelle — absent si jamais réalisé. */
+  icu_training_load?: number | null;
 }
 
 export interface IntervalsWellness {
@@ -133,6 +226,20 @@ export interface IntervalsWellness {
   mood?: number;
   motivation?: number;
   injury?: number;
+  // ⚠️ Nouveaux champs subjectifs — chantier "Upgrade AI training-analysis".
+  // Confirmés comme existant par plusieurs posts de forum Intervals.icu
+  // (un exemple de record wellness liste explicitement soreness/fatigue/
+  // stress/mood/motivation côte à côte) — même échelle 1-4 (plus bas =
+  // mieux) que fatigue/mood/motivation déjà typés ci-dessus d'après ces
+  // mêmes sources, mais les sources elles-mêmes divergent sur 1-4 vs 1-5 :
+  // jamais interprété comme un pourcentage ici (même piège déjà corrigé une
+  // fois pour sleepQuality, voir son commentaire plus haut), juste un
+  // chiffre brut relayé au modèle avec son échelle explicitée dans le
+  // prompt plutôt que recalculé. "illness" n'apparaît dans aucune source
+  // trouvée comme un champ SÉPARÉ — `injury` (déjà typé) semble couvrir ce
+  // terrain côté Intervals.icu.
+  soreness?: number;
+  stress?: number;
   spO2?: number;
   systolic?: number;
   diastolic?: number;
@@ -542,9 +649,12 @@ export class IntervalsService {
         .catch(() => null),
     ]);
 
-    // Extract cycling FTP from sportSettings (find the entry whose types include "Ride")
+    // Extract cycling FTP/LTHR/max HR from sportSettings (find the entry whose types include "Ride")
     const cyclingSport = profile.sportSettings?.find(s => s.types?.some(t => /ride/i.test(t)));
-    const ftp = cyclingSport?.ftp ?? profile.sportSettings?.[0]?.ftp;
+    const settings = cyclingSport ?? profile.sportSettings?.[0];
+    const ftp = settings?.ftp;
+    const lthr = settings?.lthr;
+    const maxHr = settings?.max_hr;
 
     // Prefer icu_weight (Intervals-tracked) over weight (Strava-synced, often null)
     const weight = profile.icu_weight ?? profile.weight;
@@ -554,6 +664,8 @@ export class IntervalsService {
       name: profile.name || [profile.firstname, profile.lastname].filter(Boolean).join(' ') || undefined,
       ftp,
       weight,
+      lthr,
+      maxHr,
       ctl: wellness?.ctl,
       atl: wellness?.atl,
       tsb: wellness?.ctl != null && wellness?.atl != null ? wellness.ctl - wellness.atl : undefined,
@@ -662,6 +774,36 @@ export class IntervalsService {
   /** Zones de puissance */
   async getPowerZones(): Promise<IntervalsPowerZone[]> {
     return this.fetchIntervals<IntervalsPowerZone[]>(`/power-zones`);
+  }
+
+  /**
+   * Détail d'une activité AVEC les intervalles auto-détectés par
+   * Intervals.icu (`icu_intervals`, voir IntervalsLap) — même endpoint que
+   * getActivity() plus `?intervals=true` (confirmé via un guide communautaire,
+   * pas la doc officielle — voir IntervalsActivityWithLaps). Distinct du
+   * découpage séquentiel de interval-adherence-types.ts (qui compare au
+   * script PRÉVU) : ceci donne de vrais intervalles détectés même sans
+   * aucun plan — utile pour une course ou une sortie libre avec de vraies
+   * relances, qu'aucune comparaison au prévu ne pourrait jamais couvrir.
+   */
+  async getActivityWithLaps(activityId: string): Promise<IntervalsActivityWithLaps> {
+    return this.fetchIntervalsAbsolute<IntervalsActivityWithLaps>(`/activity/${activityId}?intervals=true`);
+  }
+
+  /**
+   * Événements du calendrier (séances planifiées, objectifs...) entre deux
+   * dates — `oldest`/`newest` obligatoires côté Intervals.icu (confirmé par
+   * plusieurs sources communautaires indépendantes). Sert à retrouver une
+   * séance planifiée DIRECTEMENT sur Intervals.icu par l'athlète ou un
+   * coach humain — jamais vue par cette app jusqu'ici, qui ne lisait que
+   * son propre Firestore (voir use-ride-analysis.ts, findPlannedWorkoutForDate).
+   * `category` optionnel — "WORKOUT" filtre aux séances plutôt qu'aux notes/
+   * objectifs calendaires.
+   */
+  async getEvents(oldest: string, newest: string, category?: string): Promise<IntervalsCalendarEvent[]> {
+    const params = new URLSearchParams({ oldest, newest });
+    if (category) params.set('category', category);
+    return this.fetchIntervals<IntervalsCalendarEvent[]>(`/events?${params}`);
   }
 
   private async postIntervals<T = unknown>(endpoint: string, body: unknown): Promise<T> {

@@ -38,18 +38,29 @@ describe('requireConstant — garde-fou principal', () => {
   })
 })
 
-describe('the two constants still required at launch (Annexe B) remain pending', () => {
-  // Regression guard, pas une interdiction — le jour où l'utilisateur les
-  // remplit depuis les papiers sources, ce test doit être mis à jour en
+describe('the one constant still required at launch (Annexe B) remains pending', () => {
+  // Regression guard, pas une interdiction — le jour où l'utilisateur la
+  // remplit depuis le papier source, ce test doit être mis à jour en
   // même temps (status passera à 'sourced'), pas silencieusement contourné.
-  it("W′ reconstitution constant", () => {
-    expect(W_PRIME_RECONSTITUTION_CONSTANT.status).toBe('pending')
-    expect(() => requireConstant(W_PRIME_RECONSTITUTION_CONSTANT, "W′")).toThrowError(/R15/)
-  })
-
   it('Riegel cycling fatigue exponent', () => {
     expect(RIEGEL_CYCLING_FATIGUE_EXPONENT.status).toBe('pending')
     expect(() => requireConstant(RIEGEL_CYCLING_FATIGUE_EXPONENT, 'Riegel cyclisme')).toThrowError(/R12/)
+  })
+})
+
+describe('W_PRIME_RECONSTITUTION_CONSTANT', () => {
+  // Chantier "Upgrade AI training-analysis" — décision utilisateur
+  // explicite (AskUserQuestion) de retenter le sourcing par triangulation
+  // web, même méthode que TEN_HAAF_COEFFICIENTS ci-dessus.
+  it('is sourced from R15, via triangulation (sandbox network-blocked from the primary paper)', () => {
+    expect(W_PRIME_RECONSTITUTION_CONSTANT.status).toBe('sourced')
+    expect(W_PRIME_RECONSTITUTION_CONSTANT.refs).toEqual(['R15'])
+  })
+
+  it('matches the published Skiba 2012 time-constant coefficients (546, -0.01, 316)', () => {
+    expect(requireConstant(W_PRIME_RECONSTITUTION_CONSTANT, "W′").aSeconds).toBe(546)
+    expect(requireConstant(W_PRIME_RECONSTITUTION_CONSTANT, "W′").bPerWatt).toBe(-0.01)
+    expect(requireConstant(W_PRIME_RECONSTITUTION_CONSTANT, "W′").cSeconds).toBe(316)
   })
 })
 

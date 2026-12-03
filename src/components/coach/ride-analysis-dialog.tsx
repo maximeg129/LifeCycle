@@ -38,8 +38,10 @@ import { fr } from 'date-fns/locale'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/ui/accordion'
 import { KpiGrid, type KpiGridItem } from '@/components/ui/kpi-grid'
-import { Sparkles, Loader2, TrendingUp, Zap, BatteryMedium, HeartPulse, ListChecks, CheckCircle2, LineChart, ChevronLeft, ChevronRight, Star } from 'lucide-react'
+import { Sparkles, Loader2, BatteryMedium, HeartPulse, ListChecks, CheckCircle2, LineChart, ChevronLeft, ChevronRight, Star, Info, AlertTriangle, ShieldAlert, HelpCircle, ClipboardX } from 'lucide-react'
+import type { RideAnalysisOutput } from '@/ai/flows/ride-analysis-flow'
 import { useRideAnalysis } from './use-ride-analysis'
 import { summarizeDurabilityForDisplay } from './ride-analysis-types'
 import { adherenceDeltaLabel } from './interval-adherence-types'
@@ -60,6 +62,65 @@ const ADHERENCE_COLOR: Record<IntervalAdherenceVerdict, string> = {
 }
 
 const KPI_NUMBER_FORMAT = (v: number | null | undefined, digits = 0) => (v != null && !isNaN(v) ? v.toFixed(digits) : '—')
+
+// ── "Analyse du coach" — chantier "Upgrade AI training-analysis" ─────────
+// Même réponse (RideAnalysisOutput) rendue sous DEUX formes — athlète
+// (narrative, langage clair) et coach (les 8 sections structurées,
+// findings+metrics) — retour utilisateur du cadrage : "the output must
+// work for both [the athlete and/or their human coach]". Pill-switcher
+// local (même langage que les autres bascules à 2 options de l'app, ex.
+// Extérieur/Home trainer) plutôt qu'un vrai Tabs Radix — l'état ne pilote
+// que ce qui s'affiche DANS cette carte, jamais une navigation.
+
+type CoachDetailKey = keyof RideAnalysisOutput['coachDetail']
+
+const COACH_DETAIL_SECTIONS: { key: CoachDetailKey; label: string }[] = [
+  { key: 'intentAndCompliance', label: 'Intention et respect du plan' },
+  { key: 'powerAndPacing', label: 'Puissance et pacing' },
+  { key: 'heartRateAndEfficiency', label: 'Fréquence cardiaque et efficience' },
+  { key: 'cadenceAndTechnique', label: 'Cadence et technique' },
+  { key: 'loadAndFatigue', label: 'Charge et fatigue' },
+  { key: 'recoveryAndWellness', label: 'Récupération et bien-être' },
+  { key: 'athleteFeedbackResponse', label: "Réponse au ressenti de l'athlète" },
+  { key: 'dataQualityAndSettings', label: 'Qualité des données et réglages' },
+]
+
+const FLAG_META: Record<RideAnalysisOutput['flags'][number]['severity'], { icon: typeof Info; className: string }> = {
+  info: { icon: Info, className: 'text-muted-foreground' },
+  watch: { icon: AlertTriangle, className: 'text-orange-600' },
+  action: { icon: ShieldAlert, className: 'text-destructive' },
+}
+
+function FlagsList({ flags }: { flags: RideAnalysisOutput['flags'] }) {
+  if (flags.length === 0) return null
+  return (
+    <ul className="space-y-1.5">
+      {flags.map((f, i) => {
+        const meta = FLAG_META[f.severity]
+        const Icon = meta.icon
+        return (
+          <li key={i} className={cn('flex items-start gap-1.5 text-sm', meta.className)}>
+            <Icon className="w-3.5 h-3.5 shrink-0 mt-0.5" /> <span>{f.message}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function RecommendationsList({ recommendations }: { recommendations: RideAnalysisOutput['recommendations'] }) {
+  if (recommendations.length === 0) return null
+  return (
+    <div className="space-y-2">
+      {recommendations.map((r, i) => (
+        <div key={i} className="text-sm">
+          <p className="font-bold">{r.title}</p>
+          <p className="text-muted-foreground">{r.rationale}</p>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 /** Même repli que la ligne du Journal (rides-journal-tab.tsx) pour le libellé d'une activité sans titre — exporté pour que RideAnalysisPanel puisse l'utiliser sans dupliquer la logique. */
 export function defaultRideLabel(ride: IntervalsActivity): string {
@@ -121,6 +182,7 @@ type RideAnalysisView = ReturnType<typeof useRideAnalysisView>
 /** Le corps partagé : KpiGrid + (générer / charger / analyse complète) — identique entre le dialogue et le panneau inline. */
 function RideAnalysisBody(view: RideAnalysisView) {
   const { kpiItems, canAnalyze, isLoadingStored, analysis, isGenerating, generate, chartSeries, targetWindows, durabilitySummary, decoupling, plannedWorkout, intervalAdherence, targetCaption } = view
+  const [viewMode, setViewMode] = useState<'athlete' | 'coach'>('athlete')
 
   return (
     <>
@@ -234,34 +296,100 @@ function RideAnalysisBody(view: RideAnalysisView) {
             </div>
           )}
 
-          <div className="p-4 rounded-2xl bg-primary/5 border border-primary/20 space-y-2.5">
-            <h5 className="font-bold text-xs flex items-center gap-1.5 text-primary">
-              <Star className="w-3.5 h-3.5" /> Analyse du coach
-            </h5>
-            <p className="text-sm leading-relaxed">
-              {analysis.headline && <span className="font-bold">{analysis.headline} </span>}
-              {analysis.summary}
-            </p>
-            {analysis.effortContext && (
-              <p className="text-sm text-muted-foreground leading-relaxed">{analysis.effortContext}</p>
+          <div className="p-4 rounded-2xl bg-primary/5 border border-primary/20 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h5 className="font-bold text-xs flex items-center gap-1.5 text-primary">
+                <Star className="w-3.5 h-3.5" /> Analyse du coach
+              </h5>
+              <div className="inline-flex rounded-full border border-border bg-muted/50 p-0.5 text-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('athlete')}
+                  className={cn('px-2.5 py-1 rounded-full transition-colors', viewMode === 'athlete' ? 'bg-background shadow-sm font-medium' : 'text-muted-foreground')}
+                >
+                  Athlète
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('coach')}
+                  className={cn('px-2.5 py-1 rounded-full transition-colors', viewMode === 'coach' ? 'bg-background shadow-sm font-medium' : 'text-muted-foreground')}
+                >
+                  Coach
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2">
+              <Badge variant="secondary" className="shrink-0 font-data">{analysis.sessionScore.score}/10</Badge>
+              <p className="text-sm font-bold leading-snug">{analysis.headline}</p>
+            </div>
+
+            {viewMode === 'athlete' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground italic">{analysis.sessionScore.justification}</p>
+                <div className="text-sm leading-relaxed space-y-2">
+                  {analysis.narrative.split(/\n\s*\n/).filter(Boolean).map((paragraph, i) => (
+                    <p key={i}>{paragraph}</p>
+                  ))}
+                </div>
+                <FlagsList flags={analysis.flags} />
+                {analysis.recommendations.length > 0 && (
+                  <div className="pt-1 border-t border-border/60">
+                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5">La suite</p>
+                    <RecommendationsList recommendations={analysis.recommendations} />
+                  </div>
+                )}
+                {analysis.questionsForAthlete.length > 0 && (
+                  <div className="pt-1 border-t border-border/60">
+                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5 flex items-center gap-1"><HelpCircle className="w-3.5 h-3.5" /> Le coach se demande</p>
+                    <ul className="text-sm space-y-1 text-muted-foreground">
+                      {analysis.questionsForAthlete.map((q, i) => <li key={i}>• {q}</li>)}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <Accordion type="multiple" className="w-full">
+                  {COACH_DETAIL_SECTIONS.map(({ key, label }) => {
+                    const section = analysis.coachDetail[key]
+                    return (
+                      <AccordionItem key={key} value={key}>
+                        <AccordionTrigger className="text-sm text-left py-2">{label}</AccordionTrigger>
+                        <AccordionContent className="space-y-2">
+                          <ul className="text-sm space-y-1">
+                            {section.findings.map((f, i) => <li key={i}>• {f}</li>)}
+                          </ul>
+                          {section.metrics.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {section.metrics.map((m, i) => (
+                                <Badge key={i} variant="outline" className="font-data text-[11px]">{m}</Badge>
+                              ))}
+                            </div>
+                          )}
+                        </AccordionContent>
+                      </AccordionItem>
+                    )
+                  })}
+                </Accordion>
+                <FlagsList flags={analysis.flags} />
+                {analysis.recommendations.length > 0 && (
+                  <div className="pt-1 border-t border-border/60">
+                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5">Recommandations</p>
+                    <RecommendationsList recommendations={analysis.recommendations} />
+                  </div>
+                )}
+                {analysis.missingData.length > 0 && (
+                  <div className="pt-1 border-t border-border/60">
+                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1.5 flex items-center gap-1"><ClipboardX className="w-3.5 h-3.5" /> Données manquantes</p>
+                    <ul className="text-sm space-y-1 text-muted-foreground">
+                      {analysis.missingData.map((m, i) => <li key={i}>• {m}</li>)}
+                    </ul>
+                  </div>
+                )}
+              </div>
             )}
-            {(analysis.strengths.length > 0 || analysis.improvementAreas.length > 0) && (
-              <ul className="text-sm space-y-1">
-                {analysis.strengths.map((s, i) => (
-                  <li key={`s-${i}`} className="flex items-start gap-1.5">
-                    <TrendingUp className="w-3.5 h-3.5 text-green-600 shrink-0 mt-0.5" /> {s}
-                  </li>
-                ))}
-                {analysis.improvementAreas.map((s, i) => (
-                  <li key={`i-${i}`} className="flex items-start gap-1.5">
-                    <Zap className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-0.5" /> {s}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="text-sm leading-relaxed">
-              <span className="font-bold">Prochaine fois : </span>{analysis.recommendation}
-            </p>
+
             <div className="flex justify-end">
               <SourceCitation
                 ruleIds={['ride-analysis-7-one-sentence-synthesis']}

@@ -1,13 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import { adminFirestore } from '@/lib/firebase-admin';
 import { sendPushNotification } from '@/lib/push-notifications';
-import { IntervalsService, bestAverageWatts, bestRpe, feelToScore } from '@/lib/intervals-api';
+import { IntervalsService, bestAverageWatts, bestRpe, feelToScore, type IntervalsActivity } from '@/lib/intervals-api';
 import { buildCoachContext, type CoachContextInjury, type CoachContextGoal, type CoachContextLifestyle } from '@/components/cycling/coach-context';
-import { rideAnalysis } from '@/ai/flows/ride-analysis-flow';
+import { rideAnalysis, type RideAnalysisInput } from '@/ai/flows/ride-analysis-flow';
 import { parseStructuredWorkoutProfile } from '@/components/cycling/plan-calendar-types';
 import { computeIntervalAdherence, type IntervalAdherenceResult } from '@/components/coach/interval-adherence-types';
 import type { PlanWeek } from '@/components/cycling/training-plan-types';
+import { sessionsForNext7Days } from '@/components/cycling/training-plan-types';
+import { computeNormalizedPower, average, type DurabilityRideEntry } from '@/components/coach/ride-analysis-types';
+import { computeDurabilityProfile, DURABILITY_TEST_DURATIONS_SECONDS } from '@/domain/cycling/metrics/durability';
+import { computeDecoupling, type DecouplingResult } from '@/domain/cycling/metrics/decoupling';
+import { downsampleRideSeries, type RideChartSeries } from '@/components/coach/ride-chart-types';
+import { fitCriticalPower, computeWPrimeBalance, summarizeWPrimeMatches, type PowerRecord } from '@/domain/cycling/metrics/criticalPower';
+import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt } from '@/components/cycling/training-history-types';
+import {
+  computeEfficiencyFactor,
+  summarizeEfficiencyTrend,
+  comparePowerCurveToBests,
+  computeCadenceDistribution,
+  computeTorqueProfile,
+  computeHrLagSeconds,
+  computeRampRate,
+  classifyIntensityDistribution,
+  summarizeRecoveryMarker,
+  detectDataQualityFlags,
+  computePlanComplianceScore,
+  type RideEfficiencyPoint,
+} from '@/domain/cycling/metrics/pro-ride-analysis';
 
 /**
  * Webhook Intervals.icu — chantier "repenser planification/séances/
@@ -20,24 +41,34 @@ import type { PlanWeek } from '@/components/cycling/training-plan-types';
  * vérifiable depuis ce sandbox (accès réseau à intervals.icu bloqué, même
  * limite documentée partout ailleurs dans ce fichier).
  *
- * ⚠️ Portée volontairement réduite ("version légère", même discipline que
- * le plan glissant 7 jours) par rapport à l'analyse déclenchée manuellement
- * depuis le Journal (use-ride-analysis.ts) :
- * - PAS de flux FC/cadence seconde par seconde — donc pas de zones de FC,
- *   pas de durabilité, pas de découplage cardiaque. Juste les champs déjà
- *   présents sur l'activité elle-même (puissance moyenne/normalisée,
- *   charge, RPE, feel...).
- * - PAS de gouverneur de charge interne ni de budget kJ (buildCoachContext
- *   les reçoit `undefined` — champs rendus optionnels pour ce chantier,
- *   voir coach-context.ts) : leur calcul exige plusieurs semaines de
- *   wellness/activités/feedback déjà assemblées côté client
- *   (use-governor.ts/use-kj-budget.ts), une duplication de logique
- *   substantielle et invérifiable depuis ce sandbox — jugée trop risquée
- *   pour un chemin qui écrit directement une donnée affichée à l'athlète.
- * Une vraie analyse néanmoins, jamais un texte générique : `rideAnalysis`
- * dégrade déjà proprement sur des données partielles (voir son prompt).
- * L'athlète garde la main pour une analyse plus complète via "Régénérer"
- * dans le Journal, qui passe toujours par le chemin client complet.
+ * ⚠️ Chantier "Upgrade AI training-analysis" — décision utilisateur
+ * explicite (AskUserQuestion, "Upgrade the webhook to the full analysis
+ * too") : ce chemin automatique calcule désormais le MÊME niveau de détail
+ * que le chemin client manuel (use-ride-analysis.ts) pour tout ce qui est
+ * raisonnablement reproductible via l'Admin SDK/IntervalsService — flux
+ * complet (watts/FC/cadence/altitude/distance), intervalles auto-détectés,
+ * durabilité, découplage, cadence/couple, délai FC, efficience + tendance
+ * 28j, courbe de puissance 28j/90j, W′ balance (CP/W′ du modèle Intervals.icu
+ * en priorité, repli sur le fit interne via settings/powerCurve), ramp
+ * rate, distribution d'intensité 7j/28j, récupération vs ligne de base,
+ * signaux de qualité de donnée, score de compliance au plan, historique
+ * 28j + 7 prochains jours planifiés.
+ *
+ * **Portée encore volontairement réduite, documentée plutôt que silencieuse**
+ * (buildCoachContext reçoit toujours `kjBudget`/`governorStatus` `undefined`,
+ * et `loadContext.monotony`/`strain` restent `null`) : le gouverneur de
+ * charge interne (use-governor.ts) et le budget kJ (use-kj-budget.ts)
+ * combinent plusieurs semaines de wellness/activités ET le feedback RPE
+ * local (`sessionFeedback`, une collection distincte, avec sa propre
+ * logique de fusion feel/RPE Intervals.icu + saisie manuelle) — une
+ * duplication de cette logique précise (pas seulement un fetch de plus,
+ * un vrai algorithme à reproduire fidèlement) reste jugée trop risquée à
+ * dupliquer sans supervision possible dans ce sandbox, pour un gain que
+ * `missingData`/le reste du contexte déjà enrichi couvre largement. Même
+ * discipline que le reste de cette route : une vraie analyse malgré tout,
+ * jamais un texte générique — l'athlète garde "Régénérer" dans le Journal
+ * pour la toute dernière miette (gouverneur/budget kJ) que seul le chemin
+ * client peut encore apporter.
  *
  * ⚠️ "Webhook enrichi" — retour utilisateur : "l'IA... doit vérifier la
  * compliance entre le plan, les zones demandées et ce qui a été réalisé par
@@ -103,34 +134,41 @@ interface PlannedWorkoutLike {
  * l'événement (voir les `catch` silencieux, même discipline que le reste de
  * cette route).
  */
+interface PlannedWorkoutLookupAdmin {
+  plannedWorkout: PlannedWorkoutLike | null;
+  /** Les semaines du plan actif, si un plan actif existe — réutilisées pour "prochains jours planifiés" sans deuxième lecture Firestore (même patron que la version client, use-ride-analysis.ts). */
+  activePlanWeeks: PlanWeek[];
+}
+
 async function findPlannedWorkoutForDateAdmin(
   db: ReturnType<typeof adminFirestore>,
   uid: string,
   activityDate: string
-): Promise<PlannedWorkoutLike | null> {
+): Promise<PlannedWorkoutLookupAdmin> {
   try {
     const proposalSnap = await db.doc(`users/${uid}/workoutProposals/${activityDate}`).get();
     const proposal = (proposalSnap.data() as { proposal?: PlannedWorkoutLike } | undefined)?.proposal;
     if (proposal?.structuredWorkout) {
-      return { title: proposal.title, durationMinutes: proposal.durationMinutes, structuredWorkout: proposal.structuredWorkout };
+      return { plannedWorkout: { title: proposal.title, durationMinutes: proposal.durationMinutes, structuredWorkout: proposal.structuredWorkout }, activePlanWeeks: [] };
     }
   } catch (e) {
     console.error('[intervals-webhook] findPlannedWorkoutForDateAdmin: workoutProposals read failed:', e);
   }
 
+  let activePlanWeeks: PlanWeek[] = [];
   try {
     const planSnap = await db.collection(`users/${uid}/trainingPlans`).where('status', '==', 'active').get();
-    const weeks = (planSnap.docs[0]?.data() as { weeks?: PlanWeek[] } | undefined)?.weeks ?? [];
-    const week = weeks.find((w) => activityDate >= w.startDate && activityDate <= w.endDate);
+    activePlanWeeks = (planSnap.docs[0]?.data() as { weeks?: PlanWeek[] } | undefined)?.weeks ?? [];
+    const week = activePlanWeeks.find((w) => activityDate >= w.startDate && activityDate <= w.endDate);
     const session = week?.sampleSessions?.find((s) => s.date === activityDate && s.sessionKind !== 'strength');
     if (session?.structuredWorkout) {
-      return { title: session.title, durationMinutes: session.durationMinutes, structuredWorkout: session.structuredWorkout };
+      return { plannedWorkout: { title: session.title, durationMinutes: session.durationMinutes, structuredWorkout: session.structuredWorkout }, activePlanWeeks };
     }
   } catch (e) {
     console.error('[intervals-webhook] findPlannedWorkoutForDateAdmin: trainingPlans read failed:', e);
   }
 
-  return null;
+  return { plannedWorkout: null, activePlanWeeks };
 }
 
 /** Traite un seul événement — jamais laissé remonter une exception au batch appelant (voir POST). */
@@ -168,47 +206,205 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
 
   const service = new IntervalsService(creds.intervalsAthleteId, creds.intervalsApiKey);
   const [activity, athlete] = await Promise.all([
-    service.getActivity(activityId),
+    service.getActivityWithLaps(activityId),
     service.getAthlete().catch(() => null),
   ]);
 
   const today = format(new Date(), 'yyyy-MM-dd');
   const activityDate = activity.start_date_local?.slice(0, 10) ?? today;
+  const ftp = athlete?.ftp ?? null;
 
-  const [injuriesSnap, goalsSnap, lifestyleSnap, factsSnap] = await Promise.all([
+  const [injuriesSnap, goalsSnap, lifestyleSnap, factsSnap, powerCurveSettingsSnap] = await Promise.all([
     db.collection(`users/${uid}/coachInjuries`).get(),
     db.collection(`users/${uid}/coachGoals`).get(),
     db.doc(`users/${uid}/coachMemory/lifestyle`).get(),
     db.doc(`users/${uid}/coachMemory/facts`).get(),
+    db.doc(`users/${uid}/settings/powerCurve`).get(),
   ]);
   const injuries = injuriesSnap.docs.map((d) => d.data() as CoachContextInjury);
   const goals = goalsSnap.docs.map((d) => d.data() as CoachContextGoal);
   const lifestyle = (lifestyleSnap.data() as CoachContextLifestyle | undefined) ?? null;
   const rememberedFacts = (factsSnap.data() as { items?: string[] } | undefined)?.items ?? [];
 
+  // ⚠️ Portée volontairement réduite — voir le commentaire d'en-tête :
+  // kjBudget/governorStatus restent omis (gouverneur/budget kJ non
+  // reproduits ici), `loadContext.monotony`/`strain` restent `null` pour
+  // la même raison.
   const coachContext = buildCoachContext({ today, injuries, lifestyle, goals, rememberedFacts });
 
   const avgWatts = bestAverageWatts(activity) ?? undefined;
 
-  // Compliance plan/zones/intervalles — voir le commentaire d'en-tête
-  // "Webhook enrichi". Le fetch streams (watts seul) n'a lieu QUE si une
-  // séance prévue a été retrouvée pour cette date — jamais dépensé pour
-  // rien sur un jour sans plan actif.
-  const plannedWorkout = await findPlannedWorkoutForDateAdmin(db, uid, activityDate);
-  let intervalAdherence: IntervalAdherenceResult | null = null;
-  if (plannedWorkout) {
+  // Flux complet (jamais fatal — même discipline "best-effort" que le
+  // reste de cette route, et que le chemin client, voir use-ride-
+  // analysis.ts) : nécessaire à la quasi-totalité du nouveau contexte
+  // (durabilité, découplage, cadence/couple, délai FC, W′ balance...).
+  let watts: number[] | undefined;
+  let heartrate: number[] | undefined;
+  let cadence: number[] | undefined;
+  let altitude: number[] | undefined;
+  let distance: number[] | undefined;
+  try {
+    const streams = await service.getActivityStreams(activityId, ['watts', 'heartrate', 'cadence', 'altitude', 'distance']);
+    watts = streams.watts?.data;
+    heartrate = streams.heartrate?.data;
+    cadence = streams.cadence?.data;
+    altitude = streams.altitude?.data;
+    distance = streams.distance?.data;
+  } catch (e) {
+    console.error('[intervals-webhook] getActivityStreams failed, degrading to activity-level fields only:', e);
+  }
+
+  const normalizedWatts = watts ? computeNormalizedPower(watts) : null;
+  const variabilityIndex = normalizedWatts != null && avgWatts != null && avgWatts > 0 ? Math.round((normalizedWatts / avgWatts) * 100) / 100 : undefined;
+  const avgCadence = cadence ? average(cadence) ?? undefined : undefined;
+
+  const durabilityProfile = computeDurabilityProfile(watts, athlete?.weight);
+  const durability: DurabilityRideEntry[] | undefined = durabilityProfile?.map((t) => ({
+    tierKJPerKg: t.tierKJPerKg,
+    reached: t.reachedAtSampleIndex != null,
+    mmp: Object.entries(t.mmpByDurationSeconds).filter((e): e is [string, number] => e[1] != null).map(([d, w]) => ({ durationSeconds: Number(d), watts: w })),
+  }));
+  const decoupling: DecouplingResult | undefined = watts && heartrate ? computeDecoupling(watts, heartrate) ?? undefined : undefined;
+  const chartSeries: RideChartSeries | null = downsampleRideSeries(watts, heartrate);
+
+  const nativeIntervals = (activity.icu_intervals ?? [])
+    .filter((iv) => iv.moving_time != null || iv.elapsed_time != null)
+    .map((iv, index) => ({
+      index,
+      durationSeconds: iv.moving_time ?? iv.elapsed_time ?? 0,
+      avgWatts: iv.average_watts ?? null,
+      maxWatts: iv.max_watts ?? null,
+      avgHeartrate: iv.average_heartrate ?? null,
+      maxHeartrate: iv.max_heartrate ?? null,
+      avgCadence: iv.average_cadence ?? null,
+    }));
+
+  const cadenceBuckets = computeCadenceDistribution(cadence);
+  const totalSeconds = activity.moving_time ?? watts?.length ?? heartrate?.length ?? 0;
+  const cadenceDistribution = cadenceBuckets
+    ?.filter((b) => b.seconds > 0)
+    .map((b) => ({ label: b.label, minutes: Math.round((b.seconds / 60) * 10) / 10, pctOfRide: totalSeconds > 0 ? Math.round((b.seconds / totalSeconds) * 1000) / 10 : 0 }));
+
+  const torqueProfileRaw = computeTorqueProfile(watts, cadence, altitude, distance);
+  const torqueProfile = torqueProfileRaw
+    ? {
+        climbAvgTorqueNm: torqueProfileRaw.climbAvgTorqueNm,
+        climbAvgCadenceRpm: torqueProfileRaw.climbAvgCadenceRpm,
+        climbMinutes: Math.round((torqueProfileRaw.climbSeconds / 60) * 10) / 10,
+        flatAvgTorqueNm: torqueProfileRaw.flatAvgTorqueNm,
+        flatAvgCadenceRpm: torqueProfileRaw.flatAvgCadenceRpm,
+        flatMinutes: Math.round((torqueProfileRaw.flatSeconds / 60) * 10) / 10,
+      }
+    : undefined;
+
+  const hrLagSeconds = computeHrLagSeconds(watts, heartrate) ?? undefined;
+  const efficiencyFactor = computeEfficiencyFactor(normalizedWatts, activity.average_heartrate) ?? undefined;
+
+  // Historique 28/90j (une seule lecture, réutilisée pour : tendance
+  // d'efficience, distribution d'intensité, FTP figée, historique texte).
+  const historyOldest = format(subDays(new Date(`${activityDate}T00:00:00`), 90), 'yyyy-MM-dd');
+  const [recentActivities, fitnessChart, wellnessRange] = await Promise.all([
+    service.getActivities(historyOldest, activityDate).catch(() => [] as IntervalsActivity[]),
+    service.getFitnessChart(historyOldest, activityDate).catch(() => []),
+    service.getWellnessRange(historyOldest, activityDate).catch(() => []),
+  ]);
+
+  const efficiencyHistory: RideEfficiencyPoint[] = recentActivities
+    .filter((a) => a.start_date_local && a.start_date_local.slice(0, 10) >= format(subDays(new Date(`${activityDate}T00:00:00`), 28), 'yyyy-MM-dd'))
+    .sort((a, b) => (a.start_date_local ?? '').localeCompare(b.start_date_local ?? ''))
+    .map((a) => ({ date: a.start_date_local!.slice(0, 10), efficiencyFactor: computeEfficiencyFactor(a.icu_weighted_avg_watts ?? a.weighted_average_watts, a.average_heartrate) }));
+  const efficiencyTrend28d = summarizeEfficiencyTrend(efficiencyHistory) ?? undefined;
+
+  const freshMmp = durabilityProfile?.[0]?.mmpByDurationSeconds;
+  const freshMmpEntries = freshMmp ? DURABILITY_TEST_DURATIONS_SECONDS.filter((d) => freshMmp[d] != null).map((d) => ({ durationSeconds: d, watts: freshMmp[d]! })) : [];
+  let powerCurveComparison: RideAnalysisInput['powerCurveComparison'];
+  if (freshMmpEntries.length > 0) {
     try {
-      const streams = await service.getActivityStreams(activityId, ['watts']);
-      const plannedSteps = parseStructuredWorkoutProfile(plannedWorkout.structuredWorkout);
-      intervalAdherence = computeIntervalAdherence(streams.watts?.data, plannedSteps, athlete?.ftp ?? null);
+      const [curve28d, curve90d] = await Promise.all([service.getPowerCurve('28d'), service.getPowerCurve('90d')]);
+      powerCurveComparison = [
+        ...comparePowerCurveToBests(freshMmpEntries, curve28d[0] ?? null).map((c) => ({ ...c, window: '28d' as const })),
+        ...comparePowerCurveToBests(freshMmpEntries, curve90d[0] ?? null).map((c) => ({ ...c, window: '90d' as const })),
+      ];
     } catch (e) {
-      // Best-effort, même discipline que getActivityStreams côté client
-      // (une sortie synchronisée depuis Strava peut ne pas avoir de détail
-      // seconde par seconde lisible par Intervals.icu lui-même) — dégrade
-      // vers pas de comparaison plutôt que de faire échouer l'événement.
-      console.error('[intervals-webhook] getActivityStreams failed, skipping interval adherence:', e);
+      console.error('[intervals-webhook] getPowerCurve failed, skipping PB comparison:', e);
     }
   }
+
+  // W′ balance — préfère le modèle de puissance Intervals.icu, repli sur
+  // un fit depuis settings/powerCurve (même patron que use-ride-
+  // analysis.ts, juste via une lecture Admin au lieu du hook client).
+  let wPrimeBalance: RideAnalysisInput['wPrimeBalance'];
+  if (watts && watts.length > 0) {
+    const powerCurveSettings = powerCurveSettingsSnap.data() as { shortRecord?: PowerRecord; mediumRecord?: PowerRecord; longRecord?: PowerRecord } | undefined;
+    const records = [powerCurveSettings?.shortRecord, powerCurveSettings?.mediumRecord, powerCurveSettings?.longRecord].filter((r): r is PowerRecord => !!r);
+    const appFit = fitCriticalPower(records);
+    const cpWPrime = activity.icu_pm_cp != null && activity.icu_pm_cp > 0 && activity.icu_pm_w_prime != null && activity.icu_pm_w_prime > 0
+      ? { cpWatts: activity.icu_pm_cp, wPrimeJoules: activity.icu_pm_w_prime, source: 'intervals_icu_power_model' as const }
+      : appFit
+        ? { cpWatts: appFit.cpWatts, wPrimeJoules: appFit.wPrimeJoules, source: 'app_fit' as const }
+        : null;
+    if (cpWPrime) {
+      const balance = computeWPrimeBalance(watts, cpWPrime.cpWatts, cpWPrime.wPrimeJoules);
+      const summary = summarizeWPrimeMatches(balance, cpWPrime.wPrimeJoules);
+      if (summary) {
+        wPrimeBalance = { minBalanceJoules: summary.minBalanceJoules, minBalancePct: summary.minBalancePct, matchesBurned: summary.matchesBurned, cpWatts: cpWPrime.cpWatts, wPrimeMaxJoules: cpWPrime.wPrimeJoules, source: cpWPrime.source };
+      }
+    }
+  }
+
+  const rampRate7dCtl = computeRampRate(fitnessChart, activityDate, 7);
+  const rampRate28dCtl = computeRampRate(fitnessChart, activityDate, 28);
+  const windowActivities = (days: number) => {
+    const oldest = format(subDays(new Date(`${activityDate}T00:00:00`), days), 'yyyy-MM-dd');
+    return recentActivities.filter((a) => a.start_date_local && a.start_date_local.slice(0, 10) >= oldest && a.start_date_local.slice(0, 10) <= activityDate);
+  };
+  const loadContext: RideAnalysisInput['loadContext'] = {
+    rampRate7dCtl,
+    rampRate28dCtl,
+    monotony: null,
+    strain: null,
+    intensityDistribution7d: classifyIntensityDistribution(windowActivities(7).map((a) => ({ durationMinutes: (a.moving_time ?? 0) / 60, intensity: a.icu_intensity }))),
+    intensityDistribution28d: classifyIntensityDistribution(windowActivities(28).map((a) => ({ durationMinutes: (a.moving_time ?? 0) / 60, intensity: a.icu_intensity }))),
+  };
+
+  const hrvSeries = wellnessRange.map((w) => ({ date: w.id, value: w.hrv ?? null }));
+  const restingHrSeries = wellnessRange.map((w) => ({ date: w.id, value: w.restingHR ?? null }));
+  const sleepSeries = wellnessRange.map((w) => ({ date: w.id, value: w.sleepSecs != null ? Math.round((w.sleepSecs / 3600) * 10) / 10 : null }));
+  const wellnessToday = wellnessRange.find((w) => w.id === activityDate);
+  const recoveryContext: RideAnalysisInput['recoveryContext'] = {
+    hrv: summarizeRecoveryMarker(hrvSeries, activityDate),
+    restingHr: summarizeRecoveryMarker(restingHrSeries, activityDate),
+    sleepHours: summarizeRecoveryMarker(sleepSeries, activityDate),
+    subjectiveToday: wellnessToday
+      ? { fatigue: wellnessToday.fatigue ?? null, soreness: wellnessToday.soreness ?? null, stress: wellnessToday.stress ?? null, mood: wellnessToday.mood ?? null, motivation: wellnessToday.motivation ?? null, injury: wellnessToday.injury ?? null }
+      : null,
+  };
+
+  const recentFtpByDate = recentActivities.filter((a) => a.icu_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), ftp: a.icu_ftp }));
+  const dataQualityFlags = detectDataQualityFlags({ watts, heartrate, cadence, recentFtpByDate, setFtp: ftp, modelEFtp: activity.icu_pm_ftp, referenceDateIso: activityDate });
+
+  // Compliance plan/zones/intervalles — le fetch streams est déjà fait
+  // plus haut (flux complet), jamais un deuxième appel juste pour watts.
+  const { plannedWorkout, activePlanWeeks } = await findPlannedWorkoutForDateAdmin(db, uid, activityDate);
+  let intervalAdherence: IntervalAdherenceResult | null = null;
+  if (plannedWorkout) {
+    const plannedSteps = parseStructuredWorkoutProfile(plannedWorkout.structuredWorkout);
+    intervalAdherence = computeIntervalAdherence(watts, plannedSteps, ftp, heartrate);
+  }
+  const planComplianceScore = plannedWorkout
+    ? computePlanComplianceScore({
+        plannedDurationMinutes: plannedWorkout.durationMinutes,
+        actualDurationMinutes: Math.round((activity.moving_time ?? 0) / 60),
+        plannedLoad: null,
+        actualLoad: activity.icu_training_load ?? null,
+        intervalWithinPct: intervalAdherence && intervalAdherence.steps.length > 0 ? Math.round((intervalAdherence.withinCount / intervalAdherence.steps.length) * 100) : null,
+      }) ?? undefined
+    : undefined;
+
+  const recentSessionsText = formatTrainingHistoryForPrompt(buildTrainingHistorySummary(recentActivities, ftp, activityDate, 28));
+  const next7Days = activePlanWeeks.length > 0 ? sessionsForNext7Days(activePlanWeeks, activityDate) : [];
+  const next7DaysLines = next7Days.flatMap((day) => day.sessions.map((s) => `  - ${day.date} : ${s.session.title} (${s.session.durationMinutes} min, ${s.session.sessionKind === 'strength' ? 'muscu' : 'vélo'})`));
+  const next7DaysPlannedText = next7DaysLines.length > 0 ? next7DaysLines.join('\n') : undefined;
 
   const result = await rideAnalysis({
     activity: {
@@ -218,9 +414,11 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
       distanceKm: activity.distance != null ? Math.round(activity.distance / 100) / 10 : undefined,
       durationMinutes: activity.moving_time != null ? Math.round(activity.moving_time / 60) : 0,
       avgWatts,
-      normalizedWatts: activity.icu_weighted_avg_watts ?? activity.weighted_average_watts ?? undefined,
+      normalizedWatts: normalizedWatts ?? undefined,
+      variabilityIndex,
       avgHeartrate: activity.average_heartrate ?? undefined,
       maxHeartrate: activity.max_heartrate ?? undefined,
+      avgCadence,
       elevationGainM: activity.total_elevation_gain ?? undefined,
       trainingLoad: activity.icu_training_load ?? undefined,
       intensity: activity.icu_intensity ?? undefined,
@@ -228,9 +426,26 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
       feel: feelToScore(activity) ?? undefined,
     },
     athlete: athlete ? { ftp: athlete.ftp, ctl: athlete.ctl, atl: athlete.atl, tsb: athlete.tsb } : undefined,
+    durability,
+    decoupling,
     plannedWorkout: plannedWorkout ?? undefined,
     intervalAdherence: intervalAdherence?.steps,
     coachContext,
+    nativeIntervals: nativeIntervals.length > 0 ? nativeIntervals : undefined,
+    cadenceDistribution: cadenceDistribution && cadenceDistribution.length > 0 ? cadenceDistribution : undefined,
+    torqueProfile,
+    hrLagSeconds,
+    efficiencyFactor,
+    efficiencyTrend28d,
+    powerCurveComparison: powerCurveComparison && powerCurveComparison.length > 0 ? powerCurveComparison : undefined,
+    wPrimeBalance,
+    loadContext,
+    recoveryContext,
+    dataQualityFlags: dataQualityFlags.length > 0 ? dataQualityFlags : undefined,
+    planComplianceScore,
+    athleteNotes: activity.description ?? undefined,
+    recentSessionsText,
+    next7DaysPlannedText,
   });
 
   if (!result.ok) {
@@ -241,14 +456,11 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
   await analysisRef.set({
     userId: uid,
     analysis: result.data,
-    // Jamais calculés dans ce chemin réduit (voir le commentaire d'en-tête)
-    // — `null`, jamais `undefined` (Firestore le refuse), et jamais un
-    // chiffre inventé à la place. plannedWorkout/intervalAdherence, eux,
-    // sont désormais réellement calculés ci-dessus (voir "Webhook enrichi").
-    durability: null,
-    decoupling: null,
+    durability: durability ?? null,
+    decoupling: decoupling ?? null,
     plannedWorkout: plannedWorkout ?? null,
     intervalAdherence: intervalAdherence ?? null,
+    chartSeries: chartSeries ?? null,
     createdAt: new Date().toISOString(),
   });
 
