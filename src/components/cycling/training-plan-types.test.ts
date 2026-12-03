@@ -35,6 +35,8 @@ import {
   summarizeWeekStripLoad,
   buildGoalSnapshots,
   checkGoalTapering,
+  describeGoalProximity,
+  nearestGoalProximityForWeek,
   goalsWithinWindow,
   buildRollingAdjustmentContext,
   applyRollingWindowAdjustments,
@@ -1398,6 +1400,47 @@ describe('checkGoalTapering', () => {
     const weeks = weeksOf(['base', 'taper'])
     expect(checkGoalTapering(weeks, [])).toEqual([])
     expect(checkGoalTapering([], [{ eventName: 'X', anchorDate: '2026-06-01' }])).toEqual([])
+  })
+})
+
+describe('describeGoalProximity / nearestGoalProximityForWeek', () => {
+  // ⚠️ Bug réel corrigé : une semaine CONTENANT l'objectif affichait dans
+  // ses notes générées par l'IA "(2-3 sem avant)" — ce describe vérifie
+  // que la distance calculée ici ne peut jamais produire ce genre
+  // d'incohérence, quelle que soit la position réelle de la semaine.
+  const week = { weekNumber: 1, startDate: '2026-03-02', endDate: '2026-03-08' }
+
+  it('returns "during" when the goal falls inside the week — never "before"/"after" in this case', () => {
+    const badge = describeGoalProximity(week, { eventName: 'Millars', anchorDate: '2026-03-06' })
+    expect(badge).toEqual({ eventName: 'Millars', relation: 'during', days: 0, label: 'Semaine de Millars' })
+  })
+
+  it('returns "during" when the goal falls exactly on the week boundaries', () => {
+    expect(describeGoalProximity(week, { eventName: 'Millars', anchorDate: week.startDate }).relation).toBe('during')
+    expect(describeGoalProximity(week, { eventName: 'Millars', anchorDate: week.endDate }).relation).toBe('during')
+  })
+
+  it('returns "before" with a positive day count when the goal is after the week ends', () => {
+    const badge = describeGoalProximity(week, { eventName: 'Millars', anchorDate: '2026-03-14' })
+    expect(badge).toEqual({ eventName: 'Millars', relation: 'before', days: 6, label: 'J-6 avant Millars' })
+  })
+
+  it('returns "after" with a positive day count when the goal is before the week starts — the exact symptom reported (a week chronologically AFTER the race must never say "avant")', () => {
+    const badge = describeGoalProximity(week, { eventName: 'Millars', anchorDate: '2026-02-22' })
+    expect(badge).toEqual({ eventName: 'Millars', relation: 'after', days: 8, label: 'J+8 après Millars' })
+  })
+
+  it('nearestGoalProximityForWeek picks the goal with the smallest real distance among several', () => {
+    const badge = nearestGoalProximityForWeek(week, [
+      { eventName: 'Objectif lointain', anchorDate: '2026-06-01' },
+      { eventName: 'Millars', anchorDate: '2026-03-10' },
+    ])
+    expect(badge?.eventName).toBe('Millars')
+    expect(badge?.days).toBe(2)
+  })
+
+  it('returns null without any dated goal', () => {
+    expect(nearestGoalProximityForWeek(week, [])).toBeNull()
   })
 })
 

@@ -1464,6 +1464,62 @@ export function checkGoalTapering(weeks: PlanWeek[], goals: PlanGoalForTapering[
   return warnings
 }
 
+// ── Distance réelle à l'objectif — garde-fou déterministe (notes
+// incohérentes) ──────────────────────────────────────────────────────
+//
+// Retour utilisateur, capture d'écran à l'appui : la semaine CONTENANT
+// l'objectif daté ("Millars", 14 mars) affichait dans ses `notes` générées
+// par l'IA "(2-3 sem avant)" — alors que cette semaine EST la semaine de
+// l'objectif (0 semaine avant) — et les semaines SUIVANTES
+// (chronologiquement APRÈS la course) affichaient "1-2 sem avant"/"3-4
+// jours avant 14 mar" — l'inverse de leur vraie position. `notes`
+// (PlanWeekContent.notes) est du texte libre généré UNE SEULE FOIS à la
+// création du plan (trainingPlanGeneration), jamais vérifié contre les
+// vraies dates par aucun garde-fou — exactement le même défaut déjà
+// corrigé une fois pour les jours de semaine dans les titres
+// (stripWeekdayMentions), jamais étendu à ce cas-ci. Plutôt que de tenter
+// de corriger/retirer ce texte libre (un pari fragile, deviner depuis du
+// texte quel segment serait une framing de date erronée), une distance
+// réelle est calculée séparément ET affichée à côté — l'UI n'a plus jamais
+// besoin de faire confiance au phrasé du modèle pour ce point précis.
+
+export interface GoalProximityBadge {
+  eventName: string
+  relation: 'before' | 'during' | 'after'
+  /** Toujours positif — 0 pour 'during'. */
+  days: number
+  label: string
+}
+
+/**
+ * Distance réelle (jours) entre une semaine et UN objectif daté. 'during'
+ * si l'échéance tombe dans la semaine (jamais "X semaines avant" dans ce
+ * cas, qui serait faux) ; sinon la distance depuis le bord de semaine le
+ * plus proche de l'échéance (toujours positive).
+ */
+export function describeGoalProximity(week: PlanWeekSkeleton, goal: PlanGoalForTapering): GoalProximityBadge {
+  const { eventName, anchorDate } = goal
+  if (anchorDate >= week.startDate && anchorDate <= week.endDate) {
+    return { eventName, relation: 'during', days: 0, label: `Semaine de ${eventName}` }
+  }
+  if (anchorDate > week.endDate) {
+    const days = differenceInCalendarDays(new Date(`${anchorDate}T00:00:00`), new Date(`${week.endDate}T00:00:00`))
+    return { eventName, relation: 'before', days, label: `J-${days} avant ${eventName}` }
+  }
+  const days = differenceInCalendarDays(new Date(`${week.startDate}T00:00:00`), new Date(`${anchorDate}T00:00:00`))
+  return { eventName, relation: 'after', days, label: `J+${days} après ${eventName}` }
+}
+
+/** L'objectif daté le plus proche de cette semaine (distance minimale) parmi plusieurs — null sans objectif daté fourni. */
+export function nearestGoalProximityForWeek(week: PlanWeekSkeleton, goals: PlanGoalForTapering[]): GoalProximityBadge | null {
+  let best: GoalProximityBadge | null = null
+  for (const goal of goals) {
+    const candidate = describeGoalProximity(week, goal)
+    if (!best || candidate.days < best.days) best = candidate
+  }
+  return best
+}
+
 // ── Barre de phases (restructuration lifecycle-ui-reference.html, voir
 // CLAUDE.md "Refonte UI/IA... Work Package D") ──────────────────────────
 //

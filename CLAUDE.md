@@ -5767,6 +5767,80 @@ produira mot pour mot. À confirmer par l'utilisateur : (1) en déclenchant `/ap
 fois après déploiement pour valider les champs best-effort, puis en supprimant cette route ; (2) à la
 prochaine analyse réelle d'une sortie.
 
+## Plan : séance intense trop proche d'un objectif + notes de semaine incohérentes
+
+Retour utilisateur, capture d'écran à l'appui : une semaine du plan ("Pic", contenant l'objectif daté
+"Millars" le 14 mars) affichait une séance "Grimpeur raide très spécifique Millars" (Seuil/VO2max)
+programmée le **jour AVANT** l'objectif — l'inverse d'un affûtage — et ses propres `notes`
+affichaient "(2-3 sem avant)" alors que cette semaine EST la semaine de l'objectif ; les semaines
+SUIVANTES (chronologiquement APRÈS la course) affichaient à leur tour "1-2 sem avant"/"3-4 jours
+avant 14 mar" — l'inverse de leur vraie position. Deux bugs distincts, de la même famille que les
+garde-fous déjà en place dans ce fichier ("une règle de prompt seule n'est jamais une garantie") —
+diagnostic mené par investigation (relecture croisée de `checkGoalTapering`/`training-plan-
+generation-flow.ts`/`plan-week-sessions-flow.ts`/`assignSessionDates[ByAvailability]`) avant tout
+code, deux `AskUserQuestion` sur le niveau de correction souhaité.
+
+**Root cause commune** : aucune des 3 étapes qui composent une semaine n'a JAMAIS, en même temps, le
+contenu ET la date réelle d'un objectif en main. `trainingPlanGeneration` ne connaît que phase/focus
+par semaine (jamais une séance précise) ; `planWeekSessions` compose le contenu des séances mais ne
+reçoit même pas la date de l'objectif en input ; `assignSessionDates[ByAvailability]`
+(`training-plan-types.ts`) attribue les dates par bin-packing mécanique sur la DURÉE uniquement,
+sans aucune connaissance des objectifs. `checkGoalTapering()` (déjà en place) ne vérifie que la
+`phase` (taper/peak) de la semaine entière — jamais quel jour précis porte une séance dure ni son
+intensité réelle, donc une semaine en phase "Pic" (comme S15) passe ce check alors qu'elle contient
+bel et bien une séance brutale la veille de la course.
+
+**Bug 1 — garde-fou + réajustement automatique** (`applyPreRaceIntensityGuard`,
+`plan-calendar-types.ts`, pur/testé) — décision utilisateur (`AskUserQuestion`) : détecter ET
+corriger, pas seulement avertir. Pour chaque objectif daté, vérifie qu'aucune séance vélo classée Z4
+(Seuil, ≥90% FTP) ou au-dessus — via `averageIntensityPct(parseStructuredWorkoutProfile(...))` +
+`zoneForPct()`, déjà le mécanisme de classification des couleurs de calendrier, jamais une deuxième
+logique — ne tombe dans les 2 derniers jours avant l'échéance (`PRE_RACE_PROTECTED_DAYS`, convention
+produit). Si c'est le cas, tente une permutation MÉCANIQUE (jamais un appel IA) avec une autre séance
+vélo de la MÊME semaine, hors de toute fenêtre protégée ET hors du jour de l'objectif lui-même
+(jamais y envoyer la séance dure) et elle-même classée facile — la séance dure recule, la séance
+facile prend sa place juste avant l'objectif, exactement le principe de l'affûtage. Priorise, parmi
+les candidates éligibles, celle datée le plus tôt dans la semaine (recul maximal) ; une candidate
+déjà utilisée comme remplaçante n'est jamais réutilisée deux fois. Sans candidate éligible (toutes
+les autres séances vélo de la semaine sont elles aussi intenses, ou il n'y en a qu'une), un
+avertissement honnête est remonté plutôt qu'une permutation forcée qui déplacerait juste le problème
+ailleurs dans la semaine. Musculation explicitement hors scope (jamais flaggée, jamais utilisée comme
+remplaçante) — même discipline que `buildRollingAdjustmentContext`.
+
+**Câblage** (`use-generate-week-sessions.ts`, juste après `assignSessionDates[ByAvailability]`,
+avant la persistance) — `datedGoals` construits depuis `memory.goals` (même patron que
+`checkGoalTapering` dans `use-training-plan.ts`). Une permutation réussie déclenche un toast
+explicatif (jamais silencieux, même discipline "automatique mais documenté" que
+`planAutoRescheduleMoves`/`recalibrateRollingWindow`) citant les deux séances et leurs nouvelles
+dates. Un avertissement sans permutation possible est ajouté au `notes` de la semaine concernée
+(préfixé "⚠️", concaténé au texte existant plutôt que de l'écraser) — déjà le seul endroit où `notes`
+est affiché (`plan-tab.tsx`), donc visible sans nouveau mécanisme UI.
+
+**Bug 2 — distance réelle à l'objectif, indépendante du texte IA** (`describeGoalProximity`/
+`nearestGoalProximityForWeek`, `training-plan-types.ts`, purs/testés) — décision utilisateur
+(`AskUserQuestion`) : calculer et afficher la distance réelle plutôt que de tenter de corriger/
+filtrer le texte libre généré par le modèle (un pari fragile, deviner depuis du texte quel segment
+serait une framing de date erronée — le même genre de pari déjà explicitement refusé ailleurs dans ce
+fichier, voir `isReimportedStrengthActivityType`). `notes` (`PlanWeekContent.notes`) reste du texte
+libre, jamais retouché — un badge calculé séparément, TOUJOURS correct par construction, est affiché
+à côté : `Semaine de {eventName}` si l'échéance tombe dans la semaine (jamais "X semaines avant" dans
+ce cas, qui serait faux — exactement le symptôme du screenshot), sinon `J-{n} avant {eventName}` ou
+`J+{n} après {eventName}` selon la position réelle. `nearestGoalProximityForWeek` choisit l'objectif
+le plus proche parmi plusieurs (distance minimale). Affiché dans `plan-tab.tsx` (en-tête de semaine
+dépliée, à côté du badge de phase), seulement quand c'est vraiment utile — la semaine de l'objectif,
+ou à moins de 21 jours (`GOAL_PROXIMITY_DISPLAY_DAYS`, convention produit) — pas sur chaque semaine
+d'un plan de 12+ semaines, qui serait du bruit.
+
+Tests (`plan-calendar-types.test.ts`, 6 nouveaux pour `applyPreRaceIntensityGuard` — permutation
+avec la plus ancienne séance facile, séance déjà facile laissée intacte, avertissement honnête sans
+candidate, jamais le jour de l'objectif comme donneur, musculation jamais touchée, entrées vides ;
+`training-plan-types.test.ts`, 6 nouveaux pour `describeGoalProximity`/`nearestGoalProximityForWeek`
+— 'during' dans la semaine et sur ses bornes, 'before'/'after' avec le bon compte de jours, le plus
+proche parmi plusieurs, `null` sans objectif) — 1138/1138 au total, tsc/eslint/build clean. Comme
+pour les autres garde-fous déterministes de ce fichier, garanti par construction (logique pure
+testée) — à confirmer par l'utilisateur à la prochaine génération réelle d'une semaine proche d'un
+objectif daté.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

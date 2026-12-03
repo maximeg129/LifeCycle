@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { parseStructuredWorkoutProfile, averageIntensityPct, zoneForPct, completedRideZone, workoutProfileBars } from './plan-calendar-types'
+import { parseStructuredWorkoutProfile, averageIntensityPct, zoneForPct, completedRideZone, workoutProfileBars, applyPreRaceIntensityGuard } from './plan-calendar-types'
+import type { PlanWeekSessionWithValidation } from './training-plan-types'
 
 const EXAMPLE_SCRIPT = `Échauffement
 - 15m ramp 55-65%
@@ -148,5 +149,83 @@ describe('workoutProfileBars', () => {
 
   it('returns [] rather than dividing by zero when total duration is 0', () => {
     expect(workoutProfileBars([{ durationSeconds: 0, pctFtp: 100 }])).toEqual([])
+  })
+})
+
+describe('applyPreRaceIntensityGuard', () => {
+  // ⚠️ Bug réel corrigé : une séance "Grimpeur raide très spécifique"
+  // (Seuil/VO2max) programmée le jour AVANT un objectif daté — aucune des
+  // 3 étapes qui composent une semaine (trainingPlanGeneration/
+  // planWeekSessions/assignSessionDates[ByAvailability]) n'a jamais à la
+  // fois le contenu ET la date d'un objectif en main. Ce describe vérifie
+  // le garde-fou qui tourne APRÈS que les dates sont réelles.
+  function cyclingSession(overrides: Partial<PlanWeekSessionWithValidation> & { date: string }): PlanWeekSessionWithValidation {
+    return {
+      sessionKind: 'cycling',
+      title: 'Séance',
+      sportType: 'Ride',
+      durationMinutes: 60,
+      intensityLabel: 'Endurance',
+      rationale: 'x',
+      structuredWorkout: 'Section\n- 60m 60%', // facile (Z2) par défaut
+      ...overrides,
+    }
+  }
+
+  const easyEarly = () => cyclingSession({ title: 'Endurance longue', date: '2026-03-02', structuredWorkout: 'Section\n- 90m 60%' })
+  const tempoMidWeek = () => cyclingSession({ title: 'Tempo', date: '2026-03-04', structuredWorkout: 'Section\n- 40m 80%' })
+  const hardDayBefore = () => cyclingSession({ title: 'Grimpeur raide très spécifique', date: '2026-03-07', structuredWorkout: 'Section\n- 20m 95-100%' })
+  const GOAL = { eventName: 'Millars', anchorDate: '2026-03-08' } // dimanche
+
+  it('swaps a hard session the day before the goal with the earliest easy session of the same week', () => {
+    const result = applyPreRaceIntensityGuard([easyEarly(), tempoMidWeek(), hardDayBefore()], [GOAL])
+    expect(result.warnings).toEqual([])
+    expect(result.swaps).toHaveLength(1)
+    expect(result.swaps[0]).toEqual({
+      hardTitle: 'Grimpeur raide très spécifique',
+      easyTitle: 'Endurance longue',
+      eventName: 'Millars',
+      newHardDate: '2026-03-02', // la dure recule à la date de la plus ancienne séance facile
+      newEasyDate: '2026-03-07', // la facile prend sa place juste avant l'objectif
+    })
+    expect(result.sessions.find((s) => s.title === 'Grimpeur raide très spécifique')?.date).toBe('2026-03-02')
+    expect(result.sessions.find((s) => s.title === 'Endurance longue')?.date).toBe('2026-03-07')
+  })
+
+  it('leaves an already-easy session the day before the goal untouched — nothing to fix', () => {
+    const easyDayBefore = cyclingSession({ title: 'Récup', date: '2026-03-07', structuredWorkout: 'Section\n- 30m 55%' })
+    const result = applyPreRaceIntensityGuard([easyEarly(), easyDayBefore], [GOAL])
+    expect(result.swaps).toEqual([])
+    expect(result.warnings).toEqual([])
+  })
+
+  it('warns honestly, without touching any date, when no easier same-week session is available to swap', () => {
+    const result = applyPreRaceIntensityGuard([hardDayBefore()], [GOAL])
+    expect(result.swaps).toEqual([])
+    expect(result.warnings).toEqual([{ title: 'Grimpeur raide très spécifique', date: '2026-03-07', eventName: 'Millars', daysBeforeGoal: 1 }])
+    expect(result.sessions[0].date).toBe('2026-03-07') // inchangée
+  })
+
+  it('never pulls a donor from the goal day itself, even if that session is easy', () => {
+    const easyOnGoalDay = cyclingSession({ title: 'Jour J', date: '2026-03-08', structuredWorkout: 'Section\n- 30m 55%' })
+    const result = applyPreRaceIntensityGuard([hardDayBefore(), easyOnGoalDay], [GOAL])
+    // Aucune candidate hors de la fenêtre protégée + jour de l'objectif → avertissement, jamais une permutation qui enverrait la séance dure sur le jour de la course.
+    expect(result.swaps).toEqual([])
+    expect(result.warnings).toHaveLength(1)
+  })
+
+  it('never touches a strength session — neither flagged nor used as a donor', () => {
+    const strengthDayBefore: PlanWeekSessionWithValidation = {
+      sessionKind: 'strength', title: 'Force', sportType: 'WeightTraining', durationMinutes: 45, intensityLabel: 'Force', rationale: 'x', date: '2026-03-07',
+    }
+    const result = applyPreRaceIntensityGuard([easyEarly(), strengthDayBefore], [GOAL])
+    expect(result.swaps).toEqual([])
+    expect(result.warnings).toEqual([])
+    expect(result.sessions.find((s) => s.sessionKind === 'strength')?.date).toBe('2026-03-07')
+  })
+
+  it('returns everything unchanged for an empty goal list or an empty session list', () => {
+    expect(applyPreRaceIntensityGuard([hardDayBefore()], [])).toEqual({ sessions: [hardDayBefore()], swaps: [], warnings: [] })
+    expect(applyPreRaceIntensityGuard([], [GOAL])).toEqual({ sessions: [], swaps: [], warnings: [] })
   })
 })

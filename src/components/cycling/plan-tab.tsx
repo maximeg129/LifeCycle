@@ -21,9 +21,9 @@ import { useTrainingPlan } from './use-training-plan'
 import { notifyPlanReady } from './notify-plan-ready'
 import { useTrainingPreferences } from './use-training-preferences'
 import { useGovernor } from './use-governor'
-import { currentPlanWeek, computePlanProgress, PHASE_LABELS, PHASE_BADGE_CLASS } from './training-plan-types'
+import { currentPlanWeek, computePlanProgress, nearestGoalProximityForWeek, PHASE_LABELS, PHASE_BADGE_CLASS } from './training-plan-types'
 import { RingGauge } from './ring-gauge'
-import { upcomingGoals, isQualityGoal, resolvedGoalKind, GOAL_KIND_LABELS, QUALITY_FOCUS_LABELS } from './coach-memory-types'
+import { upcomingGoals, isQualityGoal, resolvedGoalKind, goalAnchorDate, GOAL_KIND_LABELS, QUALITY_FOCUS_LABELS } from './coach-memory-types'
 import { EmptyState } from '@/components/ui/empty-state'
 import { checkLoadProgressionWithoutDeload } from '@/domain/cycling/validation/planValidator'
 import { SourceCitation } from '@/components/coach/source-citation'
@@ -56,6 +56,11 @@ const CoachMemoryTab = dynamic(() => import('./coach-memory-tab').then((m) => m.
 // une fois au chargement du module, pas à chaque rendu.
 const PMC_NEWEST = format(new Date(), 'yyyy-MM-dd')
 const PMC_OLDEST = format(subDays(new Date(), 84), 'yyyy-MM-dd')
+
+// Badge de proximité d'objectif : affiché seulement quand il est vraiment
+// utile (la semaine de l'objectif, ou à moins de 3 semaines) — pas sur
+// chaque semaine d'un plan de 12+ semaines, qui serait du bruit.
+const GOAL_PROXIMITY_DISPLAY_DAYS = 21
 
 // ── Plan — écran de gestion complet (/plan) ─────────────────────────────
 //
@@ -103,6 +108,16 @@ export function PlanTab() {
   // teintent le focus en continu, donc toujours inclus par construction
   // dès qu'ils existent dans la mémoire du coach.
   const qualityGoals = useMemo(() => goals.filter(isQualityGoal), [goals])
+
+  // Distance réelle à chaque objectif daté — garde-fou déterministe contre
+  // le texte "X semaines avant" du modèle, potentiellement faux une fois
+  // les vraies dates connues (voir training-plan-types.ts,
+  // describeGoalProximity). Même construction que checkGoalTapering
+  // (use-training-plan.ts).
+  const datedGoalsForTapering = useMemo(
+    () => goals.filter((g) => goalAnchorDate(g) != null).map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string })),
+    [goals]
+  )
 
   // Budget kJ / gouverneur de charge interne / PMC — déménagés ici depuis
   // Aujourd'hui (/cycling), voir CLAUDE.md "Restructuration complète...
@@ -541,6 +556,15 @@ export function PlanTab() {
                     {format(new Date(`${w.startDate}T00:00:00`), 'dd MMM', { locale: fr })}
                   </span>
                   <Badge variant="outline" className={cn('text-xs', PHASE_BADGE_CLASS[w.phase])}>{PHASE_LABELS[w.phase]}</Badge>
+                  {(() => {
+                    const proximity = nearestGoalProximityForWeek(w, datedGoalsForTapering)
+                    if (!proximity || (proximity.relation !== 'during' && proximity.days > GOAL_PROXIMITY_DISPLAY_DAYS)) return null
+                    return (
+                      <Badge variant="outline" className="text-xs whitespace-nowrap" title={`Distance réelle calculée depuis les dates du plan — indépendante du texte ci-dessous.`}>
+                        {proximity.label}
+                      </Badge>
+                    )
+                  })()}
                   {week?.weekNumber === w.weekNumber && (
                     <Badge variant="secondary" className="text-xs">Semaine actuelle</Badge>
                   )}
