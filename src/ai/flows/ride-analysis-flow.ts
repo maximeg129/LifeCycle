@@ -145,17 +145,166 @@ const RideAnalysisInputSchema = z.object({
       'Comparaison étape par étape entre le script prévu et la puissance réellement tenue — découpage SÉQUENTIEL du flux watts réel selon les durées prévues (PAS des repères de tour vérifiés par Intervals.icu), donc approximatif si le rythme réel a dérivé du minutage prévu. Absent si aucune séance prévue trouvée, pas de flux watts/FTP, ou durée réelle trop éloignée de la durée prévue pour que ce découpage reste fiable.'
     ),
   coachContext: z.string().optional().describe('Structured Coach Memory context block (injuries, goals, lifestyle, kJ budget, internal load governor) — prefixed to the system prompt when present.'),
+
+  // ── Chantier "Upgrade AI training-analysis" — niveau coach pro ─────────
+  // Chaque champ ci-dessous est le résultat d'un calcul déterministe déjà
+  // fait côté client/serveur (pro-ride-analysis.ts, interval-adherence-
+  // types.ts, criticalPower.ts) — ce flow ne fait QUE les formater en texte
+  // pour le prompt, jamais recalculer quoi que ce soit lui-même. Tous
+  // optionnels et indépendants : chaque absence dégrade proprement vers une
+  // section de prompt plus courte, jamais une exception.
+  nativeIntervals: z
+    .array(
+      z.object({
+        index: z.number(),
+        durationSeconds: z.number(),
+        avgWatts: z.number().nullable(),
+        maxWatts: z.number().nullable(),
+        avgHeartrate: z.number().nullable(),
+        maxHeartrate: z.number().nullable(),
+        avgCadence: z.number().nullable(),
+      })
+    )
+    .optional()
+    .describe('Intervalles/répétitions AUTO-DÉTECTÉS par Intervals.icu lui-même (son propre algorithme, pas le découpage séquentiel vs le script prévu — voir intervalAdherence) — utile même sans aucun plan (course, sortie libre avec de vraies relances).'),
+  cadenceDistribution: z.array(z.object({ label: z.string(), minutes: z.number(), pctOfRide: z.number() })).optional(),
+  torqueProfile: z
+    .object({
+      climbAvgTorqueNm: z.number().nullable(),
+      climbAvgCadenceRpm: z.number().nullable(),
+      climbMinutes: z.number(),
+      flatAvgTorqueNm: z.number().nullable(),
+      flatAvgCadenceRpm: z.number().nullable(),
+      flatMinutes: z.number(),
+    })
+    .optional()
+    .describe('Couple (Nm) et cadence moyens en montée (pente ≥3%) vs en plat (pente ≤1%, convention produit) — absent si aucun segment classable (sortie home trainer sans simulation de pente, par exemple).'),
+  hrLagSeconds: z.number().nullable().optional().describe('Délai (s) entre un changement de puissance et la réponse FC, par cross-corrélation — purement descriptif, pas un jugement.'),
+  efficiencyFactor: z.number().nullable().optional().describe('NP/FC moyenne de CETTE sortie.'),
+  efficiencyTrend28d: z
+    .object({ direction: z.enum(['improving', 'declining', 'stable']), deltaPct: z.number() })
+    .optional()
+    .describe('Tendance du facteur d\'efficience sur ~28 jours de sorties comparables.'),
+  powerCurveComparison: z
+    .array(
+      z.object({
+        durationSeconds: z.number(),
+        rideWatts: z.number(),
+        bestWatts: z.number(),
+        isNewBest: z.boolean(),
+        deltaPct: z.number(),
+        window: z.enum(['28d', '90d']),
+      })
+    )
+    .optional()
+    .describe('MMP de cette sortie comparée aux meilleurs connus (courbe Intervals.icu) sur 28j et 90j, aux durées testées pour la durabilité.'),
+  wPrimeBalance: z
+    .object({
+      minBalanceJoules: z.number(),
+      minBalancePct: z.number(),
+      matchesBurned: z.number(),
+      cpWatts: z.number(),
+      wPrimeMaxJoules: z.number(),
+      source: z.enum(['intervals_icu_power_model', 'app_fit']).describe("D'où viennent CP/W′ : le modèle de puissance propre à Intervals.icu (icu_pm_cp/icu_pm_w_prime, calculé sur toute la courbe de puissance réelle de l'athlète — préféré) ou le fit interne de cette app sur 2-3 records personnels (repli, moins robuste)."),
+    })
+    .optional()
+    .describe('Solde W′ balance (modèle intégral de Skiba 2012, R15) — minimum atteint et nombre de "matches" (excursions profondes) brûlés pendant cette sortie.'),
+  loadContext: z
+    .object({
+      rampRate7dCtl: z.number().nullable(),
+      rampRate28dCtl: z.number().nullable(),
+      monotony: z.number().nullable(),
+      strain: z.number().nullable(),
+      intensityDistribution7d: z.object({ lowPct: z.number(), moderatePct: z.number(), highPct: z.number(), shape: z.enum(['polarized', 'pyramidal', 'threshold-heavy', 'balanced']) }).nullable(),
+      intensityDistribution28d: z.object({ lowPct: z.number(), moderatePct: z.number(), highPct: z.number(), shape: z.enum(['polarized', 'pyramidal', 'threshold-heavy', 'balanced']) }).nullable(),
+    })
+    .optional()
+    .describe("Contexte de charge au-delà de CTL/ATL/TSB (déjà dans `athlete`) : ramp rate, monotonie/strain (Foster, R21), distribution d'intensité 7j/28j."),
+  recoveryContext: z
+    .object({
+      hrv: z.object({ today: z.number().nullable(), avg7d: z.number().nullable(), avg28d: z.number().nullable() }).nullable(),
+      restingHr: z.object({ today: z.number().nullable(), avg7d: z.number().nullable(), avg28d: z.number().nullable() }).nullable(),
+      sleepHours: z.object({ today: z.number().nullable(), avg7d: z.number().nullable(), avg28d: z.number().nullable() }).nullable(),
+      subjectiveToday: z
+        .object({
+          fatigue: z.number().nullable(),
+          soreness: z.number().nullable(),
+          stress: z.number().nullable(),
+          mood: z.number().nullable(),
+          motivation: z.number().nullable(),
+          injury: z.number().nullable(),
+        })
+        .nullable()
+        .describe('Champs Intervals.icu 1-4/1-5 (plus bas = mieux selon la source communautaire) — citer le chiffre brut, jamais le convertir en %.'),
+    })
+    .optional()
+    .describe('Marqueurs de récupération AU JOUR DE CETTE SORTIE vs leurs moyennes glissantes 7j/28j — jamais "aujourd\'hui" au sens calendaire si relu plus tard.'),
+  dataQualityFlags: z.array(z.object({ code: z.string(), message: z.string() })).optional().describe('Anomalies de DONNÉE détectées (pic de puissance implausible, coupure FC, FTP figée...) — jamais une interprétation physiologique.'),
+  planComplianceScore: z.object({ score: z.number(), rationale: z.string() }).optional().describe('Score 0-100 de respect du plan (durée/charge/intervalles) — CONVENTION produit, jamais un score sourcé scientifiquement : à relayer comme tel, pas comme une mesure objective.'),
+  athleteNotes: z.string().nullable().optional().describe("Description/notes libres que l'athlète a saisies sur l'activité elle-même (Intervals.icu) — distinctes du RPE/Feel déjà structurés plus haut."),
+  recentSessionsText: z.string().optional().describe('Résumé déjà formaté des ~28 derniers jours de séances (volume, tendance, répartition par zone) — voir training-history-types.ts.'),
+  next7DaysPlannedText: z.string().optional().describe('Résumé déjà formaté des séances planifiées dans les 7 prochains jours, pour une recommandation qui tient compte de ce qui arrive.'),
 }).describe('Input for the ride analysis flow.');
 
 export type RideAnalysisInput = z.infer<typeof RideAnalysisInputSchema>;
 
+// ── Section détaillée du "coach_detail" — findings + métriques à l'appui ──
+// Chaque section cite les métriques RÉELLES déjà fournies dans le prompt
+// (jamais inventées) qui soutiennent chaque finding — c'est la discipline
+// "cite the specific metric behind each claim" du cadrage, rendue
+// STRUCTURELLEMENT obligatoire plutôt qu'une simple instruction de prompt.
+const CoachDetailSectionSchema = z.object({
+  findings: z.array(z.string().min(1)).min(1).describe('Constats précis, chacun citant un chiffre réel des données fournies — jamais une généralité sans métrique à l\'appui.'),
+  metrics: z.array(z.string()).describe('Les métriques exactes citées dans les findings ci-dessus, isolées (ex. "NP 245W", "IF 0.97", "HRV 42ms vs base 52ms") — pour qu\'un lecteur retrouve instantanément le chiffre source de chaque affirmation.'),
+})
+
+const FlagSchema = z.object({
+  severity: z.enum(['info', 'watch', 'action']).describe('"info" : à noter, sans urgence. "watch" : pattern à surveiller sur les prochaines séances. "action" : nécessite une action concrète maintenant (repos, avis médical, retest FTP...).'),
+  message: z.string().min(1),
+})
+
+const RecommendationSchema = z.object({
+  title: z.string().min(1).describe('Ex. "Prochaine séance : 2x20min Z3" ou "Retester la FTP".'),
+  rationale: z.string().min(1).describe('Pourquoi, en citant les données qui motivent cette recommandation.'),
+})
+
+/**
+ * Sortie du flow — retour utilisateur, cadrage explicite (schéma donné
+ * textuellement) : headline/session_score/narrative/coach_detail/flags/
+ * recommendations/questions_for_athlete/missing_data, composé avec le
+ * socle obligatoire de la maison (verdict/summary/recommendation/reasons/
+ * uncertainty, withCoachOutputContract) — ce socle n'est PAS redondant
+ * avec les nouveaux champs : `summary`/`recommendation` (singulier, contrat)
+ * restent l'aperçu ultra-compact déjà exigé par
+ * ride-analysis-7-one-sentence-synthesis, tandis que `narrative` (plusieurs
+ * paragraphes) et `recommendations` (pluriel, détaillé) sont la vraie
+ * profondeur demandée par ce chantier. `verdict` sert aussi de premier
+ * niveau d'alerte structurel : "block" si les notes/données suggèrent une
+ * douleur/blessure/maladie/symptôme à prendre au sérieux (voir la règle
+ * dédiée dans le prompt système), cohérent avec le reste de l'app qui
+ * n'utilise jamais ce niveau à la légère.
+ */
 const RideAnalysisOutputSchema = withCoachOutputContract({
-  headline: z.string().describe('One short, specific title for this ride, e.g. "Sortie tempo bien négociée"'),
-  summary: z.string().min(1).describe('2-4 sentence narrative overview of how the ride went'),
-  strengths: z.array(z.string()).describe('1-4 short, specific positives, referencing real numbers when possible'),
-  improvementAreas: z.array(z.string()).describe('1-4 short, specific things to work on next time — empty array if genuinely nothing stands out'),
-  effortContext: z.string().describe("1-2 sentences on how this effort fit the athlete's form (CTL/ATL/TSB) AT THE TIME OF THIS RIDE and any active goal — anchored to the ride's date, never phrased as the athlete's form right now (this analysis can be read long after the ride)"),
-  recommendation: z.string().min(1).describe('One concrete suggestion for the next session or for recovery'),
+  headline: z.string().min(1).describe('Un verdict en une phrase sur cette séance.'),
+  sessionScore: z.object({
+    score: z.number().min(1).max(10),
+    justification: z.string().min(1).describe('Une phrase expliquant ce score — jamais un chiffre sans justification.'),
+  }).describe("Note d'EXÉCUTION (a-t-on bien fait ce qui était prévu/pertinent), pas une note de forme physique ni de progression — une séance facile parfaitement exécutée mérite un score élevé."),
+  narrative: z.string().min(1).describe("2-4 courts paragraphes, voix d'un coach, POUR L'ATHLÈTE : ce qui a bien marché, ce qui n'a pas marché, ce que ça veut dire, la suite. Langage clair, jargon minimal — jamais un simple condensé du coach_detail en dessous."),
+  coachDetail: z.object({
+    intentAndCompliance: CoachDetailSectionSchema,
+    powerAndPacing: CoachDetailSectionSchema,
+    heartRateAndEfficiency: CoachDetailSectionSchema,
+    cadenceAndTechnique: CoachDetailSectionSchema,
+    loadAndFatigue: CoachDetailSectionSchema,
+    recoveryAndWellness: CoachDetailSectionSchema,
+    athleteFeedbackResponse: CoachDetailSectionSchema,
+    dataQualityAndSettings: CoachDetailSectionSchema,
+  }).describe('Les 8 sections structurées, pour la vue "coach" — chacune doit exister même avec un seul finding honnête ("pas de donnée exploitable pour cet axe") plutôt qu\'être omise.'),
+  flags: z.array(FlagSchema).describe('Peut être vide si rien ne mérite un signalement — jamais un flag "info" forcé juste pour remplir le tableau.'),
+  recommendations: z.array(RecommendationSchema).min(1).describe('Prochaines séances ET ajustements de plan éventuels — au moins une, toujours justifiée.'),
+  questionsForAthlete: z.array(z.string().min(1)).max(3).describe('0-3 questions qu\'un coach poserait pour combler une incertitude — jamais pour poser une question dont la réponse est déjà dans les données fournies.'),
+  missingData: z.array(z.string()).describe('Ce qui manquait et son impact sur l\'analyse — tableau vide seulement si vraiment aucune donnée utile n\'était absente.'),
 }).describe('Output of the ride analysis flow.');
 
 export type RideAnalysisOutput = z.infer<typeof RideAnalysisOutputSchema>;
@@ -257,6 +406,116 @@ function formatIntervalAdherence(steps: IntervalAdherenceStepInput[] | undefined
   return `RESPECT DES INTERVALLES (découpage séquentiel du flux réel selon les durées du script prévu — PAS des repères de tour vérifiés, approximatif si le rythme réel a dérivé du minutage prévu) :\n${lines.join('\n')}`;
 }
 
+function formatNativeIntervals(intervals: RideAnalysisInput['nativeIntervals']): string {
+  if (!intervals || intervals.length === 0) return '';
+  const lines = intervals.map((iv) => {
+    const parts = [
+      iv.avgWatts != null ? `${iv.avgWatts}W` : '',
+      iv.maxWatts != null ? `(max ${iv.maxWatts}W)` : '',
+      iv.avgHeartrate != null ? `FC ${iv.avgHeartrate}bpm` : '',
+      iv.avgCadence != null ? `${Math.round(iv.avgCadence)}rpm` : '',
+    ].filter(Boolean).join(' ');
+    return `  - Intervalle ${iv.index + 1} (${formatDurationLabel(iv.durationSeconds)}) : ${parts || 'données insuffisantes'}`;
+  });
+  return `INTERVALLES AUTO-DÉTECTÉS (par Intervals.icu lui-même, pas le découpage vs script prévu) :\n${lines.join('\n')}`;
+}
+
+function formatCadenceDistribution(buckets: RideAnalysisInput['cadenceDistribution']): string {
+  if (!buckets || buckets.length === 0) return '';
+  const lines = buckets.filter((b) => b.minutes > 0).map((b) => `  - ${b.label} : ${b.minutes} min (${b.pctOfRide}%)`);
+  if (lines.length === 0) return '';
+  return `DISTRIBUTION DE CADENCE :\n${lines.join('\n')}`;
+}
+
+function formatTorqueProfile(profile: RideAnalysisInput['torqueProfile']): string {
+  if (!profile) return '';
+  const parts: string[] = [];
+  if (profile.climbAvgTorqueNm != null) parts.push(`  - Montées (${Math.round(profile.climbMinutes)} min) : couple moyen ${profile.climbAvgTorqueNm} Nm à ${profile.climbAvgCadenceRpm ?? '?'} rpm`);
+  if (profile.flatAvgTorqueNm != null) parts.push(`  - Plat (${Math.round(profile.flatMinutes)} min) : couple moyen ${profile.flatAvgTorqueNm} Nm à ${profile.flatAvgCadenceRpm ?? '?'} rpm`);
+  if (parts.length === 0) return '';
+  return `PROFIL DE COUPLE (montées ≥3% vs plat ≤1%, convention produit) :\n${parts.join('\n')}`;
+}
+
+function formatEfficiency(ef: number | null | undefined, trend: RideAnalysisInput['efficiencyTrend28d'], hrLag: number | null | undefined): string {
+  const parts: string[] = [];
+  if (ef != null) parts.push(`Facteur d'efficience (NP/FC) de cette sortie : ${ef}`);
+  if (trend) {
+    const label = trend.direction === 'improving' ? 'en amélioration' : trend.direction === 'declining' ? 'en dégradation' : 'stable';
+    parts.push(`Tendance du facteur d'efficience sur ~28 jours : ${label} (${trend.deltaPct > 0 ? '+' : ''}${trend.deltaPct}%)`);
+  }
+  if (hrLag != null) parts.push(`Délai FC vs puissance (cross-corrélation) : ~${hrLag}s`);
+  if (parts.length === 0) return '';
+  return `EFFICIENCE PUISSANCE:FC :\n${parts.map((p) => `  - ${p}`).join('\n')}`;
+}
+
+function formatPowerCurveComparison(comparisons: RideAnalysisInput['powerCurveComparison']): string {
+  if (!comparisons || comparisons.length === 0) return '';
+  const lines = comparisons.map((c) => {
+    const verdict = c.isNewBest ? 'NOUVEAU RECORD' : `${c.deltaPct}% vs meilleur connu`;
+    return `  - ${formatDurationLabel(c.durationSeconds)} (fenêtre ${c.window}) : ${c.rideWatts}W réalisés vs ${c.bestWatts}W meilleur connu — ${verdict}`;
+  });
+  return `COURBE DE PUISSANCE VS MEILLEURS CONNUS :\n${lines.join('\n')}`;
+}
+
+function formatWPrimeBalance(wb: RideAnalysisInput['wPrimeBalance']): string {
+  if (!wb) return '';
+  const sourceLabel = wb.source === 'intervals_icu_power_model' ? "modèle de puissance Intervals.icu (fiable, calculé sur toute la courbe réelle de l'athlète)" : "fit interne de cette app sur 2-3 records personnels (moins robuste)";
+  return `W′ BALANCE (modèle Skiba 2012, CP=${Math.round(wb.cpWatts)}W/W′=${Math.round(wb.wPrimeMaxJoules / 1000)}kJ, source : ${sourceLabel}) :\n  - Solde minimum atteint : ${Math.round(wb.minBalanceJoules)}J (${wb.minBalancePct}% du W′max)\n  - "Allumettes" brûlées (excursions profondes sous 25% du W′max, convention produit) : ${wb.matchesBurned}`;
+}
+
+function formatLoadContext(lc: RideAnalysisInput['loadContext']): string {
+  if (!lc) return '';
+  const lines: string[] = [];
+  if (lc.rampRate7dCtl != null) lines.push(`  - Ramp rate CTL 7j : ${lc.rampRate7dCtl > 0 ? '+' : ''}${lc.rampRate7dCtl}`);
+  if (lc.rampRate28dCtl != null) lines.push(`  - Ramp rate CTL 28j : ${lc.rampRate28dCtl > 0 ? '+' : ''}${lc.rampRate28dCtl}`);
+  if (lc.monotony != null) lines.push(`  - Monotonie 7j (Foster, R21) : ${lc.monotony.toFixed(2)}`);
+  if (lc.strain != null) lines.push(`  - Strain 7j (Foster, R21) : ${lc.strain}`);
+  const describeDist = (d: NonNullable<typeof lc.intensityDistribution7d>) => `basse ${d.lowPct}% / modérée ${d.moderatePct}% / haute ${d.highPct}% — forme "${d.shape}"`;
+  if (lc.intensityDistribution7d) lines.push(`  - Distribution d'intensité 7j : ${describeDist(lc.intensityDistribution7d)}`);
+  if (lc.intensityDistribution28d) lines.push(`  - Distribution d'intensité 28j : ${describeDist(lc.intensityDistribution28d)}`);
+  if (lines.length === 0) return '';
+  return `CONTEXTE DE CHARGE (au-delà de CTL/ATL/TSB déjà cités) :\n${lines.join('\n')}\n(aucun seuil sourcé ne qualifie une monotonie/un strain d'"élevé" — chiffres descriptifs à croiser, jamais un verdict automatique ; la distribution d'intensité est descriptive, jamais une norme universelle à atteindre)`;
+}
+
+function formatRecoveryContext(rc: RideAnalysisInput['recoveryContext']): string {
+  if (!rc) return '';
+  const lines: string[] = [];
+  const describeMarker = (label: string, m: { today: number | null; avg7d: number | null; avg28d: number | null } | null | undefined, unit: string) => {
+    if (!m || m.today == null) return;
+    const parts = [`${m.today}${unit}`];
+    if (m.avg7d != null) parts.push(`moy. 7j ${m.avg7d}${unit}`);
+    if (m.avg28d != null) parts.push(`base 28j ${m.avg28d}${unit}`);
+    lines.push(`  - ${label} au jour de cette sortie : ${parts.join(', ')}`);
+  };
+  describeMarker('HRV', rc.hrv, 'ms');
+  describeMarker('FC repos', rc.restingHr, 'bpm');
+  describeMarker('Sommeil', rc.sleepHours, 'h');
+  if (rc.subjectiveToday) {
+    const s = rc.subjectiveToday;
+    const subjParts = [
+      s.fatigue != null ? `fatigue ${s.fatigue}` : '',
+      s.soreness != null ? `courbatures ${s.soreness}` : '',
+      s.stress != null ? `stress ${s.stress}` : '',
+      s.mood != null ? `humeur ${s.mood}` : '',
+      s.motivation != null ? `motivation ${s.motivation}` : '',
+      s.injury != null ? `blessure ${s.injury}` : '',
+    ].filter(Boolean);
+    if (subjParts.length > 0) lines.push(`  - Ressenti subjectif du jour (échelle Intervals.icu, plus bas = mieux) : ${subjParts.join(', ')}`);
+  }
+  if (lines.length === 0) return '';
+  return `RÉCUPÉRATION VS LIGNE DE BASE (fenêtres ancrées sur la date de cette sortie) :\n${lines.join('\n')}`;
+}
+
+function formatDataQualityFlags(flags: RideAnalysisInput['dataQualityFlags']): string {
+  if (!flags || flags.length === 0) return '';
+  return `SIGNAUX DE QUALITÉ DE DONNÉE (constats sur la DONNÉE, pas une interprétation physiologique) :\n${flags.map((f) => `  - ${f.message}`).join('\n')}`;
+}
+
+function formatPlanCompliance(pc: RideAnalysisInput['planComplianceScore']): string {
+  if (!pc) return '';
+  return `SCORE DE COMPLIANCE AU PLAN (0-100, convention produit — pas une mesure sourcée) : ${pc.score}/100 (${pc.rationale})`;
+}
+
 export async function rideAnalysis(input: RideAnalysisInput): Promise<FlowResult<RideAnalysisOutput>> {
   try {
     const parsed = RideAnalysisInputSchema.parse(input);
@@ -326,32 +585,111 @@ export async function rideAnalysis(input: RideAnalysisInput): Promise<FlowResult
     const intervalAdherenceText = formatIntervalAdherence(parsed.intervalAdherence);
     if (intervalAdherenceText) sections.push(intervalAdherenceText);
 
+    const nativeIntervalsText = formatNativeIntervals(parsed.nativeIntervals);
+    if (nativeIntervalsText) sections.push(nativeIntervalsText);
+
+    const cadenceText = formatCadenceDistribution(parsed.cadenceDistribution);
+    if (cadenceText) sections.push(cadenceText);
+
+    const torqueText = formatTorqueProfile(parsed.torqueProfile);
+    if (torqueText) sections.push(torqueText);
+
+    const efficiencyText = formatEfficiency(parsed.efficiencyFactor, parsed.efficiencyTrend28d, parsed.hrLagSeconds);
+    if (efficiencyText) sections.push(efficiencyText);
+
+    const powerCurveText = formatPowerCurveComparison(parsed.powerCurveComparison);
+    if (powerCurveText) sections.push(powerCurveText);
+
+    const wPrimeText = formatWPrimeBalance(parsed.wPrimeBalance);
+    if (wPrimeText) sections.push(wPrimeText);
+
+    const loadContextText = formatLoadContext(parsed.loadContext);
+    if (loadContextText) sections.push(loadContextText);
+
+    const recoveryText = formatRecoveryContext(parsed.recoveryContext);
+    if (recoveryText) sections.push(recoveryText);
+
+    const dataQualityText = formatDataQualityFlags(parsed.dataQualityFlags);
+    if (dataQualityText) sections.push(dataQualityText);
+
+    const planComplianceText = formatPlanCompliance(parsed.planComplianceScore);
+    if (planComplianceText) sections.push(planComplianceText);
+
+    if (parsed.athleteNotes) sections.push(`NOTES DE L'ATHLÈTE SUR CETTE ACTIVITÉ (texte libre, Intervals.icu) : "${parsed.athleteNotes}"`);
+
+    if (parsed.recentSessionsText) sections.push(`HISTORIQUE RÉCENT (28 derniers jours) :\n${parsed.recentSessionsText}`);
+
+    if (parsed.next7DaysPlannedText) sections.push(`PROCHAINS JOURS PLANIFIÉS :\n${parsed.next7DaysPlannedText}`);
+
     const coachContextBlock = parsed.coachContext ? `${parsed.coachContext}\n\n` : '';
 
-    const system = `${coachContextBlock}Tu es un coach cycliste expert qui analyse une sortie terminée pour l'athlète, à partir de vraies données Intervals.icu (jamais inventées). Réponds entièrement en français.
+    // ── Prompt système — chantier "Upgrade AI training-analysis" ─────────
+    // Reprend le raisonnement en 8 étapes et les règles fournies par
+    // l'utilisateur (voir la tâche), traduites/adaptées en français pour
+    // rester cohérentes avec le reste de l'app (toutes les autres sorties
+    // IA de ce projet sont en français) — sauf la toute dernière règle
+    // (langue), qui demande explicitement de suivre la langue de l'athlète
+    // si ses propres notes ne sont pas en français, pas l'inverse.
+    const system = `${coachContextBlock}Tu es un coach cycliste professionnel expérimenté (niveau WorldTour/Continental). Un athlète vient de terminer une sortie. Tu reçois ci-dessous un contexte d'analyse déjà structuré — métriques pré-calculées, séance prévue, historique récent, données de bien-être/récupération, et les propres commentaires de l'athlète. Relis tout ça comme le ferait un vrai coach de haut niveau, et donne un retour honnête, précis et actionnable.
 
-Analyse les données ci-dessous et produis une analyse honnête, concrète et encourageante de cette sortie. Réfère-toi aux vrais chiffres fournis plutôt que de rester vague (par exemple "puissance normalisée de 210W bien tenue sur l'ensemble" plutôt que "bonne puissance"). Si peu de données sont disponibles (pas de puissance ni de FC), dis-le brièvement et analyse ce qui est disponible (durée, dénivelé, charge, ressenti) plutôt que d'inventer des observations sur la puissance ou la fréquence cardiaque.
-Si un profil de durabilité est fourni, commente si la puissance tient ou décline à mesure que le travail s'accumule pendant la sortie (paliers kJ/kg) — c'est une lecture différente de la puissance moyenne globale, jamais interchangeable avec elle. Cette comparaison reste interne à CETTE sortie (à froid vs fatigué) : ne prétends JAMAIS comparer à l'historique de l'athlète ou à un seuil labo/un autre athlète, aucune de ces deux comparaisons n'est fournie ici.
-Si un découplage puissance:FC est fourni, ne l'interprète JAMAIS automatiquement comme un signe de fatigue — contextualise (chaleur, hydratation/hypovolémie, dénivelé, intensité variable sur la sortie) plutôt que d'affirmer une cause précise que les données ne permettent pas de trancher.
-Si une répartition 3 zones est fournie, la cible ~80% en zone basse intensité est une observation DESCRIPTIVE d'athlètes s'entraînant 10-13 fois/semaine, JAMAIS une prescription universelle — ne dis jamais à l'athlète qu'il "devrait" viser 80% sur CETTE sortie (une sortie seuil/intervalles n'a aucune raison d'être en zone basse), décris seulement où se situe cette sortie et laisse le contexte du plan/objectif de l'athlète, pas ce chiffre seul, dicter si c'était le bon choix.
-Le RPE et le Feeling sont deux mesures subjectives distinctes de l'athlète, qui peuvent diverger sans que ce soit un problème — ne les confonds jamais et ne les traite jamais comme contradictoires l'un envers l'autre sans raison réelle. Un RPE bas (proche de 1) et un Feeling positif racontent la MÊME histoire cohérente (séance facile, bien vécue) : ne présente JAMAIS cette combinaison comme un "ressenti négatif inexpliqué" à investiguer, ni comme un écart entre le ressenti et la charge objective — c'est le signal normal et attendu d'une séance facile bien tolérée, pas une anomalie. Symétriquement, un RPE bas ET un Feeling négatif ne sont PAS non plus une anomalie ou une divergence alarmante en soi : le Feeling reflète le bien-être général du moment (stress, sommeil, vie personnelle, motivation), qui peut se dégrader pour des raisons totalement indépendantes de l'effort physique de cette sortie précise — un RPE bas dit seulement que CETTE séance était physiologiquement facile, il ne prédit rien sur le moral de l'athlète ce jour-là. Ne présente donc JAMAIS cette combinaison comme un "signal d'alerte" ni comme une divergence qui "mérite une clarification" : mentionne le Feeling négatif factuellement s'il est pertinent au contexte de la sortie, sans escalade, sauf si d'autres indicateurs objectifs réels fournis ici (FC anormalement élevée, découplage marqué, TSB très négatif...) corroborent une vraie inquiétude à signaler — jamais le RPE ou le Feeling seuls comme preuve d'un problème.
-Si une séance prévue et/ou un respect des intervalles sont fournis, cite UNIQUEMENT les watts et pourcentages déjà calculés ci-dessus — ne convertis JAMAIS toi-même un pourcentage en watts ni l'inverse, et n'écris jamais un nombre de watts qui n'apparaît pas déjà tel quel dans les données fournies (un pourcentage cible et sa valeur en watts peuvent coïncider numériquement par hasard — ne les confonds jamais, cite toujours l'unité exacte donnée). Commente si les intervalles ont été tenus dans la cible, en dessous, ou au-dessus — cite les vrais chiffres (%FTP cible vs réalisé) plutôt que de rester vague ("bien tenu" / "un peu court"). Si plusieurs intervalles vont dans le même sens (systématiquement sous ou au-dessus de la cible), propose une piste concrète OU une question ouverte à l'athlète plutôt qu'une affirmation tranchée : fatigue accumulée du jour, conditions extérieures (vent, dénivelé, chaleur) ayant pu justifier l'écart, ou intensité prescrite par le plan à recalibrer (FTP sous/sur-estimé, cible trop ambitieuse en ce moment) — utilise "improvementAreas"/"recommendation" pour ça. Le découpage n'est PAS un repère de tour vérifié par Intervals.icu (juste un cumul des durées prévues sur le flux réel) : reste mesuré, ne dis jamais avec certitude absolue qu'un intervalle précis a été "manqué" pour un écart de quelques % seulement — parle d'écart notable plutôt que d'échec quand la marge est faible.
+COMMENT RAISONNER (dans cet ordre) :
+1. INTENTION — qu'est-ce que cette séance était censée faire : la séance prévue, sa place dans le bloc actuel, l'objectif visé ? Sans plan, déduis l'intention probable depuis la structure de la sortie elle-même et dis explicitement que tu l'as déduite.
+2. EXÉCUTION — l'athlète a-t-il fait ce qui était demandé ? Vérifie les cibles d'intervalles, le pacing (parti trop fort puis faibli, ou régulier), les récupérations respectées, la durée. Quantifie toujours (ex. "répétitions 1-4 à 102-104% de la cible, répétition 5 tombée à 93% avec la FC qui tient à 168 : de la fatigue, pas un problème de pacing").
+3. RÉPONSE PHYSIOLOGIQUE — compare la FC à la puissance, le découplage, le facteur d'efficience, les choix de cadence/couple, et le RPE. La charge interne (FC, RPE) est-elle cohérente avec la charge externe (puissance) ? Un décalage est un signal clé : RPE/FC élevés pour une puissance normale suggère fatigue, maladie, chaleur ou sous-récupération ; RPE bas pour une puissance élevée suggère une forme en hausse ou une FTP sous-estimée.
+4. SIGNAUX DE PERFORMANCE — nouveaux records sur la courbe de puissance, durabilité meilleure/moins bonne, efficience meilleure/moins bonne que des séances comparables récentes.
+5. CONTEXTE DE CHARGE ET RÉCUPÉRATION — CTL/ATL/TSB, ramp rate, monotonie/strain, distribution d'intensité, HRV et FC repos vs ligne de base, sommeil. L'athlète absorbe-t-il la charge, accumule-t-il de la fatigue, ou se dirige-t-il vers un surentraînement non fonctionnel ? Juge la TENDANCE, jamais un seul point isolé.
+6. LA VOIX DE L'ATHLÈTE — prends chaque commentaire de l'athlète au sérieux et adresse-le directement : ressenti, douleur, stress, charge de vie, motivation, questions. Si ses mots et les données ne s'accordent pas, dis-le et explique les deux.
+7. VÉRIFICATION DE BON SENS DES ZONES/RÉGLAGES — signale une FTP qui semble figée depuis trop longtemps ou des zones qui semblent fausses si les données le suggèrent (ex. des efforts "Z4" répétés qui sont visiblement soutenables longtemps).
+8. RECOMMANDATIONS — que faire ensuite : les 1-3 prochaines séances, les actions de récupération, faut-il ajuster le plan à venir, faut-il retester la FTP ? Reste concret, avec durées/intensités/cibles.
+
+RÈGLES :
+- N'utilise QUE les données fournies ci-dessous. N'invente JAMAIS un chiffre. Si quelque chose manque, dis ce qui manque et en quoi ça limite l'analyse (voir "missingData").
+- Cite la métrique précise derrière chaque affirmation — jamais une généralité sans chiffre à l'appui (voir aussi la contrainte structurelle "metrics" de chaque section de coachDetail).
+- Ne surréagis jamais à UNE seule séance. Distingue explicitement "cas isolé" de "motif récurrent" (si l'historique récent fourni le permet).
+- Indique ton niveau de confiance quand une conclusion est inférentielle (déduite plutôt que directement lue dans les données).
+- Si les notes ou les données suggèrent une douleur, une blessure, des symptômes thoraciques, une maladie ou une fatigue extrême : signale-le CLAIREMENT (severity "action" dans "flags", "verdict": "block"), conseille le repos ou un avis médical selon le cas, et NE DIAGNOSTIQUE JAMAIS toi-même.
+- Sois honnête sur une mauvaise exécution, mais reste constructif — jamais de compliment creux. Une séance facile parfaitement exécutée mérite autant de reconnaissance qu'une séance dure.
+- Utilise la terminologie cycliste correcte et les unités métriques, sauf si les réglages de l'athlète indiquent explicitement autre chose.
+- Si les notes/commentaires de l'athlète ne sont pas en français, réponds dans LA LANGUE DE L'ATHLÈTE plutôt qu'en français — c'est la seule exception à la règle habituelle de cette app (tout le reste de l'interface est en français) : un retour de coach doit parler la langue de la personne qui l'a écrit. Sans note de l'athlète (ou si ses notes sont en français), réponds en français comme d'habitude.
+- "coachDetail" doit couvrir les 8 axes même quand une section n'a presque rien à dire — un seul finding honnête ("pas de donnée exploitable sur cet axe pour cette sortie") vaut mieux qu'une section absente.
+- "narrative" n'est PAS un résumé de "coachDetail" — écris-le comme un vrai coach parlerait DIRECTEMENT à l'athlète : plus court, moins de jargon, orienté "voilà ce que ça veut dire pour toi et pour la suite".
+
+Analyse les données ci-dessous et produis l'analyse complète. Réfère-toi aux vrais chiffres plutôt que de rester vague (ex. "puissance normalisée de 210W bien tenue sur l'ensemble" plutôt que "bonne puissance"). Si peu de données sont disponibles (pas de puissance ni de FC), dis-le et analyse ce qui est disponible (durée, dénivelé, charge, ressenti) plutôt que d'inventer des observations sur la puissance ou la fréquence cardiaque.
+Si un profil de durabilité est fourni, commente si la puissance tient ou décline à mesure que le travail s'accumule pendant la sortie (paliers kJ/kg) — lecture différente de la puissance moyenne globale, jamais interchangeable avec elle. Cette comparaison reste interne à CETTE sortie (à froid vs fatigué) sauf si une comparaison à l'historique (courbe de puissance 28j/90j) est explicitement fournie plus bas — ne prétends JAMAIS comparer à un seuil labo ou à un autre athlète, jamais fourni ici.
+Si un découplage puissance:FC est fourni, ne l'interprète JAMAIS automatiquement comme un signe de fatigue — contextualise (chaleur, hydratation/hypovolémie, dénivelé, intensité variable) plutôt que d'affirmer une cause précise que les données ne permettent pas de trancher.
+Si une répartition 3 zones ou une distribution d'intensité 7j/28j est fournie, la cible ~80% basse intensité reste une observation DESCRIPTIVE, JAMAIS une prescription universelle — décris seulement où se situe la sortie/la fenêtre, laisse le plan/objectif de l'athlète dicter si c'était le bon choix.
+Le RPE et le Feeling sont deux mesures subjectives distinctes, qui peuvent diverger sans que ce soit un problème — ne les confonds jamais et ne les traite jamais comme contradictoires sans raison réelle. Un RPE bas (proche de 1) et un Feeling positif racontent la MÊME histoire cohérente (séance facile, bien vécue) : ne présente JAMAIS cette combinaison comme un "ressenti négatif inexpliqué". Symétriquement, un RPE bas ET un Feeling négatif ne sont PAS non plus une anomalie en soi — le Feeling reflète le bien-être général (stress, sommeil, vie personnelle), indépendant de l'effort physique de cette sortie précise. Ne présente cette combinaison comme un "signal d'alerte" QUE si d'autres indicateurs objectifs réels fournis ici (FC anormalement élevée, découplage marqué, TSB très négatif, flags de données...) corroborent une vraie inquiétude — jamais le RPE ou le Feeling seuls comme preuve d'un problème.
+Si une séance prévue et/ou un respect des intervalles (vs script prévu, OU intervalles auto-détectés par Intervals.icu) sont fournis, cite UNIQUEMENT les watts et pourcentages déjà calculés — ne convertis JAMAIS toi-même un pourcentage en watts ni l'inverse. Si plusieurs intervalles vont dans le même sens (systématiquement sous/au-dessus de la cible), propose une piste concrète OU une question ouverte plutôt qu'une affirmation tranchée. Le découpage vs script prévu n'est PAS un repère de tour vérifié par Intervals.icu (cumul des durées prévues sur le flux réel) : reste mesuré sur un écart de quelques % seulement.
+Si un score de compliance au plan est fourni, rappelle que c'est une CONVENTION produit (pondération durée/charge/intervalles), jamais une mesure validée scientifiquement — à citer comme repère, jamais comme un verdict absolu.
+Si des signaux de qualité de donnée sont fournis (pic de puissance implausible, coupure FC, FTP figée, divergence eFTP...), traite-les comme des constats sur la DONNÉE elle-même dans "dataQualityAndSettings" — jamais une affirmation physiologique construite sur une donnée probablement fausse.
 
 Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme exacte
-(plus les champs de contrat obligatoires décrits plus haut) :
+(plus les champs de contrat obligatoires décrits plus haut — "verdict"/"summary"/"recommendation"/"reasons"/"uncertainty") :
 {
-  "headline": "titre court et parlant",
-  "summary": "2-4 phrases de synthèse",
-  "strengths": ["1-4 points forts précis"],
-  "improvementAreas": ["1-4 points à travailler, tableau vide si rien ne ressort vraiment"],
-  "effortContext": "1-2 phrases sur comment cet effort s'inscrit dans la forme actuelle (CTL/ATL/TSB) et les objectifs",
-  "recommendation": "une suggestion concrète pour la suite (prochaine séance ou récupération)"
+  "headline": "verdict en une phrase sur cette séance",
+  "sessionScore": { "score": nombre 1-10, "justification": "une phrase" },
+  "narrative": "2-4 courts paragraphes, voix d'un coach, pour l'athlète",
+  "coachDetail": {
+    "intentAndCompliance": { "findings": ["..."], "metrics": ["..."] },
+    "powerAndPacing": { "findings": ["..."], "metrics": ["..."] },
+    "heartRateAndEfficiency": { "findings": ["..."], "metrics": ["..."] },
+    "cadenceAndTechnique": { "findings": ["..."], "metrics": ["..."] },
+    "loadAndFatigue": { "findings": ["..."], "metrics": ["..."] },
+    "recoveryAndWellness": { "findings": ["..."], "metrics": ["..."] },
+    "athleteFeedbackResponse": { "findings": ["..."], "metrics": ["..."] },
+    "dataQualityAndSettings": { "findings": ["..."], "metrics": ["..."] }
+  },
+  "flags": [{ "severity": "info"|"watch"|"action", "message": "..." }],
+  "recommendations": [{ "title": "...", "rationale": "..." }],
+  "questionsForAthlete": ["0-3 questions"],
+  "missingData": ["ce qui manquait et son impact, tableau vide si rien ne manquait vraiment"]
 }`;
 
     return invokeCoachJson(RideAnalysisOutputSchema, {
       flowId: 'rideAnalysis',
       taskSystemPrompt: system,
       messages: [{ role: 'user', content: sections.join('\n\n') }],
+      maxTokens: 8192,
     });
   } catch (e) {
     console.error('[rideAnalysis] failed:', e);

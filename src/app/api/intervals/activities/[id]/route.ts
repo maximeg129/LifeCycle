@@ -23,9 +23,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const service = new IntervalsService(athleteId, apiKey)
 
   // getActivity() failing is fatal — without it there's nothing to analyze.
+  // Chantier "Upgrade AI training-analysis" : demande directement la
+  // variante avec intervalles auto-détectés (?intervals=true) plutôt que
+  // getActivity() + un deuxième appel — même objet Activity, un seul
+  // champ (icu_intervals) de plus.
   let activity
   try {
-    activity = await service.getActivity(id)
+    activity = await service.getActivityWithLaps(id)
   } catch (e) {
     const message = e instanceof Error ? e.message : 'Unknown error'
     return NextResponse.json({ error: `getActivity: ${message}` }, { status: 502 })
@@ -44,7 +48,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   let streams = null
   let streamsError: string | null = null
   try {
-    streams = await service.getActivityStreams(id, ['watts', 'heartrate', 'cadence'])
+    // altitude/distance ajoutés pour le chantier "Upgrade AI training-
+    // analysis" (profil de couple montées vs plat, voir
+    // domain/cycling/metrics/pro-ride-analysis.ts) — même garde-fou
+    // "non fatal" que watts/heartrate/cadence déjà en place.
+    streams = await service.getActivityStreams(id, ['watts', 'heartrate', 'cadence', 'altitude', 'distance'])
   } catch (e) {
     streamsError = e instanceof Error ? e.message : 'Unknown error'
     console.error('[api/intervals/activities/[id]] getActivityStreams failed, degrading to activity-only:', streamsError)

@@ -235,19 +235,54 @@ export const TEN_HAAF_COEFFICIENTS: SourcedConstant<TenHaafCoefficientsValue> = 
 // dépend directement — lèvera via requireConstant() tant que la valeur
 // réelle n'est pas fournie ici).
 
+export interface WPrimeReconstitutionCoefficients {
+  /** τ (secondes) = aSeconds · e^(bPerWatt · DCP) + cSeconds, DCP = CP − puissance de récupération (W). */
+  aSeconds: number
+  bPerWatt: number
+  cSeconds: number
+}
+
 /**
  * Constante de temps de reconstitution du W′ au-dessus de la puissance
- * critique. R15 : équation à reprendre dans Skiba et al. (2012) — le
- * document ne donne qu'un ordre de grandeur illustratif (τ≈377s pour une
- * récupération à 20W dans une condition précise), pas la formule générale
- * à coder.
+ * critique (R15, Skiba et al. 2012) — τ_W′ = 546·e^(−0,01·D_CP) + 316, D_CP
+ * = CP − puissance de récupération (W). Chantier "Upgrade AI training-
+ * analysis" : décision utilisateur explicite (AskUserQuestion, "Try to
+ * source R15 first") de retenter le sourcing avant de se replier sur la
+ * version dépletion-seule.
+ *
+ * ⚠️ Même exception documentée que TEN_HAAF_COEFFICIENTS ci-dessus — accès
+ * direct au papier primaire (MSSE, doi 10.1249/MSS.0b013e3182517a80) bloqué
+ * par le proxy réseau de ce sandbox, comme partout ailleurs dans CLAUDE.md.
+ * Triangulé via 4 sources web indépendantes qui reproduisent exactement les
+ * mêmes 3 constantes : une revue Sports Medicine (Jones/Vanhatalo-style sur
+ * le concept CP), la documentation du package R `trackeR` (`Wprime()`,
+ * forme littérale `546·exp(−0.01·(CP−P))+316`), un papier PMC 2025 sur la
+ * modélisation bi-exponentielle de la reconstitution (citant Skiba et al.),
+ * et — le signal le plus fort — Mark Liversedge, développeur principal de
+ * GoldenCheetah (implémentation open-source de ce même modèle), confirmant
+ * explicitement sur la liste de diffusion GoldenCheetah que "546, 316 and
+ * 0.01 are all derived from experiment and test performed during the
+ * research [...] the only moving part is DCP" — une confirmation directe
+ * par quelqu'un qui a lu le papier pour l'implémenter, pas une simple
+ * citation secondaire. Le document source lui-même ne donne par ailleurs
+ * qu'un ordre de grandeur illustratif (τ≈377s pour une récupération precise)
+ * — cohérent avec la formule triangulée pour un DCP dans la plage
+ * plausible (~220W), sans être une preuve indépendante en soi.
+ *
+ * Forme recursive standard (celle de GoldenCheetah/trackeR, pas réinventée
+ * ici) : au-dessus de CP, W′bal décroît de (P−CP) par seconde (dépletion
+ * pure, déjà implémentée par computeWPrimeBalanceDepletionOnly) ; sous CP,
+ * W′bal(t) = W′max − (W′max − W′bal(t−1))·e^(−1/τ) avec τ recalculé à
+ * CHAQUE échantillon depuis le DCP de cet instant — jamais un τ unique figé
+ * pour toute la sortie.
  */
-export const W_PRIME_RECONSTITUTION_CONSTANT: PendingConstant = {
-  status: 'pending',
-  sourceToConsult:
-    'R15 — Skiba PF, Chidnok W, Vanhatalo A, Jones AM (2012), "Modeling the expenditure and reconstitution of work capacity ' +
-    'above critical power", MSSE 44(8):1526–1532, doi:10.1249/MSS.0b013e3182517a80 — équation de reconstitution (constante de ' +
-    "temps τ en fonction de l'écart CP − puissance de récupération).",
+export const W_PRIME_RECONSTITUTION_CONSTANT: SourcedConstant<WPrimeReconstitutionCoefficients> = {
+  status: 'sourced',
+  refs: ['R15'],
+  value: { aSeconds: 546, bPerWatt: -0.01, cSeconds: 316 },
+  note:
+    'Sourcing par triangulation web (accès primaire bloqué par le sandbox, même méthode que TEN_HAAF_COEFFICIENTS) — voir le ' +
+    'commentaire ci-dessus pour le détail des 4 sources indépendantes et leur convergence exacte sur les 3 constantes.',
 }
 
 /**
