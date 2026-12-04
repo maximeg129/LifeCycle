@@ -188,4 +188,34 @@ describe('plan-week-sessions-flow — realistic strength session fixture', () =>
     })
     expect(summary.results.find((r) => r.checkId === 'strength-check-4-load-reps-rest-matrix')?.verdict).toBe('ok')
   })
+
+  // Retour utilisateur, verbatim : "tu dois avoir le pic le 14 mars avec si
+  // possible meme une proposition de rythme / duree / effort... tu dois
+  // clairement noter les jours de courses/camp." Une séance isGoalDay est
+  // typée "cycling" (voir PlanWeekSessionSchema) mais peut omettre
+  // structuredWorkout si aucune proposition de rythme n'est exploitable —
+  // ce fixture confirme que les deux formes satisfont bien le vrai schéma.
+  it('a goal-day session — with or without a pacing proposal — still satisfies the real PlanWeekSessionsOutput type', () => {
+    const withPacing: PlanWeekSession = {
+      sessionKind: 'cycling',
+      isGoalDay: true,
+      title: 'Marmotte 2026',
+      sportType: 'Ride',
+      durationMinutes: 420,
+      intensityLabel: 'Course',
+      rationale: 'Effort long, 174 km et 5000 m D+ — départ progressif, allure course sur les 3 cols.',
+      structuredWorkout: '- 420m 70-85% Course',
+    } satisfies PlanWeekSession
+    const withoutPacing: PlanWeekSession = {
+      sessionKind: 'cycling',
+      isGoalDay: true,
+      title: 'Camp été 2026',
+      sportType: 'Ride',
+      durationMinutes: 0,
+      intensityLabel: "Camp d'entraînement",
+      rationale: "Jour de l'objectif. Pas de proposition de rythme disponible pour cette édition.",
+    } satisfies PlanWeekSession
+    expect(withPacing.isGoalDay).toBe(true)
+    expect(withoutPacing.structuredWorkout).toBeUndefined()
+  })
 })

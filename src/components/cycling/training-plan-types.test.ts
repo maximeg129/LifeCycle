@@ -40,6 +40,9 @@ import {
   goalsWithinWindow,
   buildRollingAdjustmentContext,
   applyRollingWindowAdjustments,
+  goalDaysWithinWeek,
+  buildGoalDayFallbackSession,
+  enforceGoalWeekPhase,
   type PlanWeekContent,
   type PlanWeek,
   type PlanWeekAdjustment,
@@ -51,6 +54,7 @@ import {
   type RollingWeekInput,
   type WeeklyAdherence,
   type RollingDay,
+  type PlanGoalForDayAnchor,
 } from './training-plan-types'
 import type { CoachGoal } from './coach-memory-types'
 import type { RollingWindowAdjustmentEntry } from '@/ai/flows/rolling-window-adjustment-flow'
@@ -430,6 +434,20 @@ describe('assignSessionDates', () => {
   it('returns an empty array for an empty session list', () => {
     expect(assignSessionDates(week, [])).toEqual([])
   })
+
+  it('never places a session on a reserved date (goal day)', () => {
+    // Sans réservation, un seul jour (distributeWeekdayOffsets(1)) tombe
+    // Jeudi (09-10) — voir le test de repli ci-dessous pour la preuve.
+    const reserved = new Set(['2026-09-10'])
+    const dated = assignSessionDates(week, [minimalSession('A')], reserved)
+    expect(dated[0].date).not.toBe('2026-09-10')
+  })
+
+  it('falls back to the normal round-robin when every day is reserved', () => {
+    const allDays = new Set(['2026-09-07', '2026-09-08', '2026-09-09', '2026-09-10', '2026-09-11', '2026-09-12', '2026-09-13'])
+    const dated = assignSessionDates(week, [minimalSession('A')], allDays)
+    expect(dated[0].date).toBe('2026-09-10') // jamais une erreur — repli sur distributeWeekdayOffsets(1)
+  })
 })
 
 describe('clampDateToWeek', () => {
@@ -597,6 +615,21 @@ describe('assignSessionDatesByAvailability', () => {
   it('returns an empty array for no sessions', () => {
     const availability: WeekdayAvailabilityMinutes = [60, 60, 60, 60, 60, 60, 60]
     expect(assignSessionDatesByAvailability(week, [], availability)).toEqual([])
+  })
+
+  it('never places a session on a reserved date (goal day) even if it has the most availability', () => {
+    const availability: WeekdayAvailabilityMinutes = [30, 90, 0, 60, 30, 120, 90]
+    const reserved = new Set(['2026-09-19']) // Samedi — la plus grande capacité, voir premier test
+    const result = assignSessionDatesByAvailability(week, [session('Sortie', 60)], availability, reserved)
+    expect(result[0].date).not.toBe('2026-09-19')
+    expect(result[0].date).toBe('2026-09-15') // Mardi (90) — la plus grande capacité restante une fois Samedi exclu
+  })
+
+  it('ignores the reservation entirely if every day of the week is reserved — never a crash, never a dropped session', () => {
+    const availability: WeekdayAvailabilityMinutes = [30, 90, 0, 60, 30, 120, 90]
+    const allDays = new Set(['2026-09-14', '2026-09-15', '2026-09-16', '2026-09-17', '2026-09-18', '2026-09-19', '2026-09-20'])
+    const result = assignSessionDatesByAvailability(week, [session('Sortie', 60)], availability, allDays)
+    expect(result[0].date).toBe('2026-09-19') // retombe sur le comportement normal (Samedi, la plus grande capacité)
   })
 })
 
@@ -1400,6 +1433,137 @@ describe('checkGoalTapering', () => {
     const weeks = weeksOf(['base', 'taper'])
     expect(checkGoalTapering(weeks, [])).toEqual([])
     expect(checkGoalTapering([], [{ eventName: 'X', anchorDate: '2026-06-01' }])).toEqual([])
+  })
+})
+
+describe('enforceGoalWeekPhase', () => {
+  function weeksOf(phases: PlanWeekContent['phase'][], startDateIso = '2026-06-01'): PlanWeek[] {
+    const skeleton = buildPlanWeekSkeleton(startDateIso, phases.length)
+    const content: PlanWeekContent[] = phases.map((phase) => ({ phase, focus: 'x', targetWeeklyMinutes: 300 }))
+    return mergePlanWeeks(skeleton, content)
+  }
+
+  it('forces the phase of the goal week to peak when it is not already taper/peak', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: '14 mars', anchorDate: weeks[2].endDate }])
+    expect(forced[2].phase).toBe('peak')
+    expect(forced[2].notes).toContain('14 mars')
+    // Retour utilisateur, verbatim : "tu dois avoir le pic le 14 mars" —
+    // reversal conscient face à checkGoalTapering (qui se contente
+    // d'avertir sur ce même cas, voir le describe ci-dessus) : ce
+    // garde-fou corrige réellement la phase plutôt que de se limiter à un
+    // avertissement.
+  })
+
+  it('leaves the phase untouched when the goal week is already taper or peak', () => {
+    const weeks = weeksOf(['base', 'build', 'taper'])
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'Course A', anchorDate: weeks[2].endDate }])
+    expect(forced[2].phase).toBe('taper')
+    expect(forced[2].notes).toBeUndefined()
+  })
+
+  it('leaves every other week untouched', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'X', anchorDate: weeks[2].endDate }])
+    expect(forced[0]).toEqual(weeks[0])
+    expect(forced[1]).toEqual(weeks[1])
+  })
+
+  it('appends to an existing note rather than overwriting it', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    weeks[2] = { ...weeks[2], notes: 'Note existante.' }
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'X', anchorDate: weeks[2].endDate }])
+    expect(forced[2].notes).toContain('Note existante.')
+    expect(forced[2].notes).toContain('X')
+  })
+
+  it('combines several goals landing in the same unprepared week into one note', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    const forced = enforceGoalWeekPhase(weeks, [
+      { eventName: 'Course A', anchorDate: weeks[2].startDate },
+      { eventName: 'Course B', anchorDate: weeks[2].endDate },
+    ])
+    expect(forced[2].phase).toBe('peak')
+    expect(forced[2].notes).toContain('Course A')
+    expect(forced[2].notes).toContain('Course B')
+  })
+
+  it('silently skips a goal dated beyond the plan — out of scope for this plan', () => {
+    const weeks = weeksOf(['base', 'build'])
+    const beyond = weeks[1].endDate.replace('2026', '2027')
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'Future', anchorDate: beyond }])
+    expect(forced).toEqual(weeks)
+  })
+
+  it('returns the same array for an empty goal list or an empty plan', () => {
+    const weeks = weeksOf(['base', 'taper'])
+    expect(enforceGoalWeekPhase(weeks, [])).toEqual(weeks)
+    expect(enforceGoalWeekPhase([], [{ eventName: 'X', anchorDate: '2026-06-01' }])).toEqual([])
+  })
+})
+
+describe('goalDaysWithinWeek', () => {
+  const week: PlanWeekSkeleton = { weekNumber: 1, startDate: '2026-09-07', endDate: '2026-09-13' }
+
+  function goalDay(overrides: Partial<PlanGoalForDayAnchor>): PlanGoalForDayAnchor {
+    return { eventName: 'Course A', anchorDate: '2026-09-10', kind: 'race', ...overrides }
+  }
+
+  it('includes a goal whose anchor date falls inside the week bounds', () => {
+    expect(goalDaysWithinWeek(week, [goalDay({})])).toHaveLength(1)
+  })
+
+  it('includes a goal landing exactly on the week start or end', () => {
+    expect(goalDaysWithinWeek(week, [goalDay({ anchorDate: week.startDate })])).toHaveLength(1)
+    expect(goalDaysWithinWeek(week, [goalDay({ anchorDate: week.endDate })])).toHaveLength(1)
+  })
+
+  it('excludes a goal dated outside the week', () => {
+    expect(goalDaysWithinWeek(week, [goalDay({ anchorDate: '2026-09-20' })])).toEqual([])
+  })
+
+  it('sorts multiple goal days within the same week by date', () => {
+    const goals = [goalDay({ eventName: 'Second', anchorDate: '2026-09-12' }), goalDay({ eventName: 'First', anchorDate: '2026-09-08' })]
+    const result = goalDaysWithinWeek(week, goals)
+    expect(result.map((g) => g.eventName)).toEqual(['First', 'Second'])
+  })
+})
+
+describe('buildGoalDayFallbackSession', () => {
+  function goalDay(overrides: Partial<PlanGoalForDayAnchor>): PlanGoalForDayAnchor {
+    return { eventName: 'Marmotte 2026', anchorDate: '2026-07-04', kind: 'race', ...overrides }
+  }
+
+  it('builds a session always dated on the goal\'s anchor date and marked isGoalDay', () => {
+    const session = buildGoalDayFallbackSession(goalDay({}))
+    expect(session.date).toBe('2026-07-04')
+    expect(session.isGoalDay).toBe(true)
+    expect(session.goalEventName).toBe('Marmotte 2026')
+  })
+
+  // Retour utilisateur : "jamais un chiffre inventé" — 0 min est un
+  // sentinel explicite, jamais une estimation de durée bricolée depuis la
+  // distance (qui supposerait une vitesse moyenne arbitraire).
+  it('never invents a duration — durationMinutes is always the explicit 0 sentinel', () => {
+    const session = buildGoalDayFallbackSession(goalDay({ distanceKm: 174, elevationM: 5000 }))
+    expect(session.durationMinutes).toBe(0)
+  })
+
+  it('cites the real distance/elevation in the rationale when known', () => {
+    const session = buildGoalDayFallbackSession(goalDay({ distanceKm: 174, elevationM: 5000 }))
+    expect(session.rationale).toContain('174 km')
+    expect(session.rationale).toContain('5000 m D+')
+  })
+
+  it('stays honest about the missing pacing proposal when no measures are known', () => {
+    const session = buildGoalDayFallbackSession(goalDay({}))
+    expect(session.rationale).not.toContain('km')
+    expect(session.rationale).toContain("Pas de proposition de rythme disponible")
+  })
+
+  it('labels the session by the goal kind', () => {
+    expect(buildGoalDayFallbackSession(goalDay({ kind: 'cyclosportive' })).intensityLabel).toBe('Cyclosportive')
+    expect(buildGoalDayFallbackSession(goalDay({ kind: 'camp' })).intensityLabel).toBe("Camp d'entraînement")
   })
 })
 

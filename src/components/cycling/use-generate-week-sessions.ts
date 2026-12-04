@@ -32,9 +32,19 @@ import { errorEmitter } from '@/firebase/error-emitter'
 import { FirestorePermissionError } from '@/firebase/errors'
 import { buildCoachContext } from './coach-context'
 import { planWeekSessions } from '@/ai/flows/plan-week-sessions-flow'
-import { assignSessionDates, assignSessionDatesByAvailability, stripWeekdayMentions, type PlanWeek, type WeekdayAvailabilityMinutes } from './training-plan-types'
+import {
+  assignSessionDates,
+  assignSessionDatesByAvailability,
+  stripWeekdayMentions,
+  goalDaysWithinWeek,
+  buildGoalDayFallbackSession,
+  type PlanWeek,
+  type PlanGoalForDayAnchor,
+  type PlanWeekSessionWithValidation,
+  type WeekdayAvailabilityMinutes,
+} from './training-plan-types'
 import { applyPreRaceIntensityGuard } from './plan-calendar-types'
-import { goalAnchorDate } from './coach-memory-types'
+import { goalAnchorDate, resolvedGoalKind, GOAL_KIND_LABELS } from './coach-memory-types'
 import { recentStrengthSessionPatterns } from './strength-session-plan-types'
 import { validateStrengthSession, describeBlockedStrengthChecks, MAX_STRENGTH_GENERATION_ATTEMPTS } from '@/domain/cycling/validation/strengthSessionValidator'
 import { describeActionDispatchError } from '@/lib/utils'
@@ -90,6 +100,29 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
       // et pour la validation déterministe post-génération ci-dessous.
       const previousStrengthPatterns = recentStrengthSessionPatterns(activePlan.weeks, week.weekNumber)
 
+      // Retour utilisateur : "tu dois avoir le pic le 14 mars avec si
+      // possible meme une proposition de rythme / duree / effort... tu dois
+      // clairement noter les jours de courses/camp." Les objectifs datés
+      // dont le jour J tombe dans CETTE semaine sont calculés une seule
+      // fois ici — réutilisés pour (a) informer l'IA, qui peut proposer un
+      // rythme/effort fondé sur les vraies infos disponibles, et (b)
+      // garantir déterministiquement, après génération, que ce jour est
+      // réservé et clairement marqué même si l'IA échoue à le faire.
+      const datedGoalsForDayAnchor: PlanGoalForDayAnchor[] = memory.goals
+        .filter((g) => goalAnchorDate(g) != null)
+        .map((g) => ({
+          eventName: g.eventName,
+          anchorDate: goalAnchorDate(g) as string,
+          kind: resolvedGoalKind(g),
+          distanceKm: g.distanceKm,
+          elevationM: g.elevationM,
+          researchProfile: g.researchProfile,
+          researchDifficulty: g.researchDifficulty,
+          researchTrainingDemands: g.researchTrainingDemands,
+          researchFinishDefinition: g.researchFinishDefinition,
+        }))
+      const goalDaysThisWeek = goalDaysWithinWeek(week, datedGoalsForDayAnchor)
+
       // Retour utilisateur, verbatim, capture d'écran à l'appui : "Toutes
       // les séances proposées doivent respecter les principes" — après
       // qu'une séance "principale" à 1/6 patterns couverts (donc
@@ -123,6 +156,18 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
           targetStrengthMinutes: week.targetStrengthMinutes ?? undefined,
           recentStrengthPatterns: previousStrengthPatterns,
           notes: week.notes ?? undefined,
+          goalDays: goalDaysThisWeek.length > 0
+            ? goalDaysThisWeek.map((g) => ({
+                eventName: g.eventName,
+                kindLabel: GOAL_KIND_LABELS[g.kind],
+                distanceKm: g.distanceKm,
+                elevationM: g.elevationM,
+                researchProfile: g.researchProfile,
+                researchDifficulty: g.researchDifficulty,
+                researchTrainingDemands: g.researchTrainingDemands,
+                researchFinishDefinition: g.researchFinishDefinition,
+              }))
+            : undefined,
           training: athlete.isConfigured && athlete.data ? {
             ctl: athlete.data.ctl,
             atl: athlete.data.atl,
@@ -203,11 +248,33 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
         // les curseurs (tous à 0, ou champ absent) garde le comportement
         // existant à l'identique — pas de changement de comportement pour
         // qui n'a pas opté dans cette préférence.
+        // Retour utilisateur : "tu dois clairement noter les jours de
+        // courses/camp" — les séances marquées isGoalDay par l'IA (voir
+        // goalDays plus haut) sont séparées des séances normales AVANT le
+        // bin-packing ci-dessous, pour que leur date soit TOUJOURS celle
+        // réelle de l'objectif (jamais choisie par l'algorithme de date) et
+        // pour que les séances normales ne puissent jamais atterrir sur ce
+        // même jour (reservedDates). Zip par INDEX contre goalDaysThisWeek
+        // (même patron que mergePlanWeeks) — jamais par contenu/titre —
+        // avec repli sur buildGoalDayFallbackSession() si l'IA en a produit
+        // moins que d'objectifs réellement présents cette semaine : le jour
+        // reste marqué et daté correctement même quand l'IA échoue à
+        // produire une proposition de rythme/effort.
+        const aiGoalDaySessions = sessionsWithValidation.filter((s) => s.isGoalDay)
+        const regularSessions = sessionsWithValidation.filter((s) => !s.isGoalDay)
+        const finalGoalDaySessions: PlanWeekSessionWithValidation[] = goalDaysThisWeek.map((goalDay, i) => {
+          const aiSession = aiGoalDaySessions[i]
+          if (!aiSession) return buildGoalDayFallbackSession(goalDay)
+          return { ...aiSession, isGoalDay: true, goalEventName: goalDay.eventName, date: goalDay.anchorDate }
+        })
+        const reservedDates = new Set(goalDaysThisWeek.map((g) => g.anchorDate))
+
         const weeklyAvailability = trainingPrefs.data?.weeklyAvailabilityMinutes
         const hasConfiguredAvailability = !!weeklyAvailability && weeklyAvailability.length === 7 && weeklyAvailability.some((m) => m > 0)
-        const datedSessions = hasConfiguredAvailability
-          ? assignSessionDatesByAvailability(week, sessionsWithValidation, weeklyAvailability as WeekdayAvailabilityMinutes)
-          : assignSessionDates(week, sessionsWithValidation)
+        const datedRegularSessions = hasConfiguredAvailability
+          ? assignSessionDatesByAvailability(week, regularSessions, weeklyAvailability as WeekdayAvailabilityMinutes, reservedDates)
+          : assignSessionDates(week, regularSessions, reservedDates)
+        const datedSessions = [...datedRegularSessions, ...finalGoalDaySessions]
 
         // Retour utilisateur, capture d'écran à l'appui : une séance
         // vélo très intense (classée Seuil/VO2max) tombait la veille d'un

@@ -35,6 +35,7 @@ import {
   mergePlanWeeks,
   flagFtpTestWeek,
   checkGoalTapering,
+  enforceGoalWeekPhase,
   buildGoalSnapshots,
   currentPlanWeek,
   planSessionExternalId,
@@ -323,6 +324,19 @@ export function useTrainingPlan() {
         weeks,
         datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
       )
+      // Retour utilisateur, verbatim : "tu dois avoir le pic le 14 mars" —
+      // reversal conscient de la décision prise pour checkGoalTapering
+      // (avertir plutôt que corriger, "un second auteur qui contredit le
+      // premier") : le langage impératif de cette nouvelle demande justifie
+      // une correction déterministe de la phase elle-même plutôt qu'un
+      // simple avertissement, voir enforceGoalWeekPhase pour le détail
+      // complet. Appliqué APRÈS checkGoalTapering (qui lit encore les
+      // phases d'origine pour ses avertissements existants sur les autres
+      // garde-fous S05/plan), mais sur le MÊME tableau `weeks` final.
+      const forcedWeeks = enforceGoalWeekPhase(
+        weeks,
+        datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
+      )
 
       // Archive whatever was previously active — one active plan at a time.
       const existing = await getDocs(query(collection(db, `users/${user.uid}/trainingPlans`), where('status', '==', 'active')))
@@ -333,8 +347,8 @@ export function useTrainingPlan() {
         userId: user.uid,
         name: output.planName,
         status: 'active',
-        startDate: weeks[0]?.startDate ?? today,
-        endDate: weeks[weeks.length - 1]?.endDate ?? latestDate,
+        startDate: forcedWeeks[0]?.startDate ?? today,
+        endDate: forcedWeeks[forcedWeeks.length - 1]?.endDate ?? latestDate,
         // Objectif PRINCIPAL (le plus proche) — voir le commentaire sur
         // TrainingPlanDoc.goals plus haut pour pourquoi ces 3 champs
         // restent single-goal.
@@ -343,7 +357,7 @@ export function useTrainingPlan() {
         targetOutcome: primaryGoal.targetOutcome,
         goals: buildGoalSnapshots(goals),
         weeklyAvailableMinutes,
-        weeks,
+        weeks: forcedWeeks,
         warnings: [...output.warnings, ...taperWarnings],
         summary: output.summary,
         reasons: output.reasons,

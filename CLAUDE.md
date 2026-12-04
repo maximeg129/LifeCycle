@@ -5889,6 +5889,113 @@ inchangés, tsc/eslint/build clean. Invérifiable en conditions réelles depuis 
 d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à la prochaine génération d'un plan,
 particulièrement un plan multi-objectifs à volume de semaines élevé.
 
+## Plan : jour J d'un objectif garanti en phase "Pic" + proposition de rythme pour la course/le camp
+
+Retour utilisateur, verbatim : "dans la generation, tu dois prendre en compte les evenement
+enregistré si il y a une course specifique disons le 14 mars tu dois avoir le pic le 14 mars avec
+si possible meme une proposition de rythme / duree / effort sur les informations que tu peu avoir
+sur la course ou le camp etc... en tout cas tu dois clairement noter les jours de courses/ camp
+etc." Trois demandes dans ce seul message : (a) GARANTIR (pas seulement avertir) que la semaine du
+jour J est en phase Pic ; (b) une proposition IA de rythme/durée/effort pour ce jour précis, fondée
+sur les vraies infos déjà disponibles sur l'objectif ; (c) marquer clairement ce jour, même si (b)
+échoue.
+
+**(a) — reversal conscient de `checkGoalTapering`** — ce garde-fou (voir "Plan : séance intense
+trop proche d'un objectif" plus haut, et sa propre doc) se contentait jusqu'ici d'un avertissement
+honnête plutôt que d'une correction automatique, avec une justification explicite dans son propre
+commentaire : corriger une phase déjà choisie par l'IA serait "un second auteur qui contredit le
+premier". Le langage impératif de cette nouvelle demande ("tu DOIS avoir le pic") renverse
+consciemment cette position pour ce cas précis — **`enforceGoalWeekPhase()`**
+(`training-plan-types.ts`, pur/testé) force la phase de la semaine qui contient le jour J à `'peak'`
+quand elle n'est déjà ni `'taper'` ni `'peak'`, et ajoute une note honnête expliquant la correction
+("Phase forcée à 'Pic' pour correspondre au jour de {eventName}.", concaténée à une note existante
+plutôt que de l'écraser). `checkGoalTapering` reste inchangé et continue de tourner AVANT ce
+garde-fou (sur les phases d'origine) — ses avertissements existants sur les autres règles S05/plan
+restent valides, seule la phase finale écrite dans Firestore est ensuite corrigée. Câblé dans
+`use-training-plan.ts`'s `generate()`, juste après `checkGoalTapering`, sur le MÊME tableau `weeks`
+final (`startDate`/`endDate`/`weeks` du nouveau plan utilisent désormais `forcedWeeks`).
+
+**(b)/(c) — le jour J devient une vraie séance, jamais devinée** — avant ce chantier, aucune des
+trois étapes de la génération d'une semaine (`trainingPlanGeneration`, `planWeekSessions`,
+`assignSessionDates[ByAvailability]`) n'avait JAMAIS en main, au même moment, le contenu ET la date
+réelle d'un objectif — exactement la même racine de problème déjà documentée pour
+`applyPreRaceIntensityGuard` (voir "Plan : séance intense trop proche d'un objectif" plus haut).
+
+- **`goalDaysWithinWeek()`** (`training-plan-types.ts`, pur/testé) — les objectifs datés dont le
+  jour J tombe dans les bornes de CETTE semaine, triés par date. Calculé une seule fois dans
+  `use-generate-week-sessions.ts` (`datedGoalsForDayAnchor`/`goalDaysThisWeek`), réutilisé pour
+  informer l'IA (ci-dessous) ET pour la garantie déterministe après génération.
+- **`planWeekSessions` reçoit un nouvel input optionnel `goalDays`** (`plan-week-sessions-flow.ts`)
+  — eventName/kindLabel (Course/Cyclosportive/Camp d'entraînement, déjà résolu côté client via
+  `GOAL_KIND_LABELS`/`resolvedGoalKind`)/distance/dénivelé/les 4 champs "Vision du coach IA" déjà
+  captés par la recherche du lien de l'objectif (`researchProfile`/`researchDifficulty`/
+  `researchTrainingDemands`/`researchFinishDefinition`, voir "Recherche IA du lien d'un objectif"
+  plus haut) — jamais un champ inventé, uniquement ce qui est déjà réellement connu. Nouvelle règle
+  impérative : produire EXACTEMENT une séance `isGoalDay: true` par entrée, dans le MÊME ordre,
+  avec une proposition de rythme/durée/effort fondée SUR CES FAITS RÉELS, ou dire honnêtement que
+  l'estimation n'est pas possible plutôt que d'inventer un chiffre — `structuredWorkout` reste
+  optionnel (un repère de rythme par segment "si le profil le permet"). Ces séances ont leur PROPRE
+  budget, jamais mélangées à la somme de volume vélo normal de la semaine. **La date réelle de la
+  séance est TOUJOURS réécrite déterministiquement côté client** (`goalDay.anchorDate`, jamais celle
+  que le modèle choisirait) — cohérent avec la discipline déjà en place partout dans ce fichier
+  ("les dates ne sont JAMAIS décidées par l'IA").
+- **`buildGoalDayFallbackSession()`** (`training-plan-types.ts`, pur/testé) — garantit (c)
+  indépendamment du succès de (b) : une séance minimale, toujours datée sur `goal.anchorDate`,
+  toujours `isGoalDay: true`, citant distance/dénivelé si connus. `durationMinutes: 0` est un
+  **sentinel explicite** ("pas de proposition de rythme disponible pour cette édition"), jamais une
+  estimation bricolée depuis la distance (qui supposerait une vitesse moyenne arbitraire) — même
+  discipline "jamais un chiffre inventé" que `TEN_HAAF_COEFFICIENTS`/le refus du multiplicateur km
+  mouillés documentés plus haut dans ce fichier.
+- **Zip par INDEX, jamais par contenu** (`use-generate-week-sessions.ts`, même patron que
+  `mergePlanWeeks`) — les séances `isGoalDay` renvoyées par l'IA sont séparées des séances normales
+  AVANT le bin-packing de dates, zippées positionnellement contre `goalDaysThisWeek` (sa propre
+  `date`/`goalEventName` toujours réécrite déterministiquement même pour une séance venue de l'IA) ;
+  tout objectif sans contrepartie IA (modèle en a produit moins que d'objectifs réels cette semaine)
+  retombe sur `buildGoalDayFallbackSession()` — le jour reste marqué et daté correctement même si
+  l'IA échoue entièrement à produire une proposition.
+- **Jour réservé pour les séances normales** — `assignSessionDates`/`assignSessionDatesByAvailability`
+  (`training-plan-types.ts`) acceptent désormais un paramètre optionnel `reservedDates: Set<string>`
+  (vide par défaut, rétrocompatible) qui exclut ces jours du bin-packing des séances d'entraînement
+  normales — une séance normale ne peut donc jamais atterrir sur le jour J d'un objectif. Avec TOUS
+  les jours de la semaine réservés (cas extrême, plusieurs objectifs la même semaine), les deux
+  fonctions retombent simplement sur leur comportement normal sans réservation plutôt que de
+  refuser un placement — jamais une séance perdue.
+- **`applyPreRaceIntensityGuard` ne confond plus un jour J avec une séance facile** — cette séance
+  n'a généralement pas de `structuredWorkout` exploitable (`plannedZone()` renvoie alors `null`,
+  faussement traité comme "facile" par le filtre d'éligibilité donneur existant) : exclusion
+  explicite (`!s.isGoalDay`) du filtre pour ne jamais déplacer/réutiliser le jour de l'objectif
+  lui-même comme donneur dans une permutation de séances.
+
+**UI — badge "Jour J" distinct, jamais confondu avec une séance normale** (`plan-session-detail.tsx`,
+`plan-week-calendar.tsx`, `plan-next-sessions-list.tsx`) — même traitement dans les trois surfaces
+qui affichent une séance du plan : un badge `Flag` + nom de l'objectif (feuille de détail), une
+pastille `ring-primary` + icône drapeau sur la tuile compacte (calendrier du plan + WeekStrip
+"Cette semaine"). `durationMinutes === 0` s'affiche "Durée non estimée" plutôt que "0 min" (jamais
+un zéro trompeur) dans la feuille de détail ; `WorkoutProfileChart` reste affiché normalement pour
+une séance `isGoalDay` qui porte un vrai `structuredWorkout` (le composant se masque déjà de
+lui-même sans script exploitable — aucune condition supplémentaire nécessaire).
+
+**Portée volontairement limitée aux objectifs DATÉS, camp couvert sur son jour de DÉBUT
+uniquement** — un objectif de qualité (sans date, voir "Gestion du plan — objectifs multi-saison"
+plus haut) n'a structurellement aucun jour J à marquer (`goalAnchorDate()` renvoie déjà `null` pour
+ce cas, filtré en amont). Un camp multi-jours (`eventDate`/`endDate`) n'obtient qu'UNE séance
+`isGoalDay` sur son jour de début (`goalAnchorDate()` ne résout que `eventDate`) — composer le
+contenu jour par jour d'un camp entier (plusieurs jours consécutifs, chacun avec son propre profil
+d'effort) serait un chantier distinct, non construit ici : la demande utilisateur citait "le 14
+mars" comme exemple d'une course ponctuelle, et marquer honnêtement le PREMIER jour d'un camp reste
+strictement supérieur au comportement précédent (aucun marquage du tout).
+
+Tests (`training-plan-types.test.ts`, 23 nouveaux : `enforceGoalWeekPhase` ×7, `goalDaysWithinWeek`
+×4, `buildGoalDayFallbackSession` ×5, réservation de dates dans `assignSessionDates` ×2 et
+`assignSessionDatesByAvailability` ×2 ; `plan-week-sessions-output.test.ts`, 1 nouveau — une séance
+`isGoalDay` avec et sans proposition de rythme satisfait bien le vrai schéma de sortie) —
+1159/1159 au total, tsc/eslint/build clean. Comme pour les autres enrichissements de prompt déjà
+documentés dans ce fichier, la proposition de rythme/effort elle-même reste invérifiable en
+conditions réelles sans `ANTHROPIC_API_KEY` (absente de ce sandbox) — seules les garanties
+déterministes ((a) la phase forcée, (c) le marquage/la date du jour J, toujours corrects par
+construction) sont garanties indépendamment du modèle ; à confirmer par l'utilisateur à la
+prochaine génération réelle d'une semaine contenant un objectif daté.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

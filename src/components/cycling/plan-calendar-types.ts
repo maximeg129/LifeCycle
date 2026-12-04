@@ -342,6 +342,7 @@ export function applyPreRaceIntensityGuard(
         .filter(({ s, i }) =>
           i !== index &&
           s.sessionKind !== 'strength' &&
+          !s.isGoalDay && // jamais déplacer le jour de l'objectif lui-même (voir goalDaysWithinWeek)
           !!s.date &&
           !donorExcludedDates.has(s.date) &&
           !usedAsDonor.has(i) &&

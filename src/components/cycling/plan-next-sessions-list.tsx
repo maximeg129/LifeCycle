@@ -37,7 +37,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { ChevronDown, History, Loader2, Wand2, Dumbbell, CheckCircle2, XCircle } from 'lucide-react'
+import { ChevronDown, History, Loader2, Wand2, Dumbbell, CheckCircle2, XCircle, Flag } from 'lucide-react'
 import { addDays, format } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { cn } from '@/lib/utils'
@@ -212,16 +212,28 @@ export function PlanNextSessionsList({
                     tiles.map(({ session, completion, zone }, i) => (
                       <div
                         key={i}
-                        className={cn('rounded-md px-1.5 py-1 space-y-1', completion.status === 'missed' && 'opacity-60')}
-                        style={session.sessionKind === 'strength' ? undefined : { backgroundColor: zone ? `${zone.color}26` : 'hsl(var(--muted))' }}
+                        className={cn(
+                          'rounded-md px-1.5 py-1 space-y-1',
+                          completion.status === 'missed' && 'opacity-60',
+                          // Retour utilisateur : "tu dois clairement noter
+                          // les jours de courses/camp" — même traitement
+                          // que plan-week-calendar.tsx.
+                          session.isGoalDay && 'ring-1 ring-primary/50'
+                        )}
+                        style={
+                          session.isGoalDay || session.sessionKind === 'strength'
+                            ? undefined
+                            : { backgroundColor: zone ? `${zone.color}26` : 'hsl(var(--muted))' }
+                        }
                       >
                         <span
                           className={cn(
                             'flex items-center gap-1 text-xs font-medium leading-tight',
-                            session.sessionKind === 'strength' && 'text-primary bg-primary/10 rounded px-1 py-0.5 -mx-1'
+                            (session.isGoalDay || session.sessionKind === 'strength') && 'text-primary bg-primary/10 rounded px-1 py-0.5 -mx-1'
                           )}
-                          style={session.sessionKind === 'strength' ? undefined : { color: zone?.color }}
+                          style={session.isGoalDay || session.sessionKind === 'strength' ? undefined : { color: zone?.color }}
                         >
+                          {session.isGoalDay && <Flag className="w-2.5 h-2.5 shrink-0" />}
                           {completion.status === 'done' && <CheckCircle2 className="w-2.5 h-2.5 shrink-0 text-primary" />}
                           {completion.status === 'missed' && <XCircle className="w-2.5 h-2.5 shrink-0 text-destructive" />}
                           {session.sessionKind === 'strength' && <Dumbbell className="w-2.5 h-2.5 shrink-0" />}
