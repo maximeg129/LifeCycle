@@ -23,7 +23,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { collection, doc, getDocs, query, orderBy, setDoc, updateDoc, deleteDoc, arrayUnion, serverTimestamp, Timestamp, where, type Firestore } from 'firebase/firestore'
 import { format } from 'date-fns'
-import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase'
+import { useUser, useFirestore, useCollection, useDoc, useMemoFirebase } from '@/firebase'
 import { useToast } from '@/hooks/use-toast'
 import { errorEmitter } from '@/firebase/error-emitter'
 import { FirestorePermissionError } from '@/firebase/errors'
@@ -38,6 +38,7 @@ import { buildCoachContext } from './coach-context'
 import { coachChat, type CoachChatMessage, type CoachChatToolCall } from '@/ai/flows/coach-chat-flow'
 import { describeActionDispatchError } from '@/lib/utils'
 import { trimChatHistoryForPrompt, isSendableChatMessage, isDuplicateFact } from './coach-chat-types'
+import { intervalsFeelToFeelingLevel } from './session-feedback-types'
 import { currentPlanWeek, type PlanWeek } from './training-plan-types'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
 import { useRecalibratePlan, type PlanRecalibrationEntry } from './use-recalibrate-plan'
@@ -56,6 +57,30 @@ interface ActivePlanForChat {
 interface StoredChatMessage extends CoachChatMessage {
   userId: string
   createdAt: Timestamp
+}
+
+interface IntervalsCredentialsDoc {
+  intervalsAthleteId?: string
+  intervalsApiKey?: string
+}
+
+/**
+ * Marqueur "un debrief est en cours" — chantier "debrief Stella post-sortie"
+ * (voir CLAUDE.md). Écrit par le webhook (Admin SDK) quand il ouvre le
+ * debrief pour une sortie ; lu ici pour que CHAQUE message suivant de
+ * l'athlète dans cette même conversation continue de porter le contexte
+ * structuré de CETTE sortie (même discipline que availableGoals/
+ * availableInjuries : un id explicite plutôt que de compter sur le modèle
+ * pour le retrouver dans son propre historique). Supprimé une fois
+ * log_ride_feedback exécuté avec succès (voir executeToolCall) — ou
+ * silencieusement remplacé si une nouvelle sortie déclenche un nouveau
+ * debrief avant que l'athlète ait répondu au précédent.
+ */
+interface ActiveDebrief {
+  activityId: string
+  activityName?: string | null
+  date: string
+  summaryForPrompt: string
 }
 
 interface ToolResult {
@@ -77,6 +102,7 @@ function describeToolCall(call: CoachChatToolCall): string {
     // quand recalibrateNow() n'avait rien à faire (voir son propre contenu
     // de résultat, qui reste lui honnête sur ce point auprès de Stella).
     case 'recalibrate_plan': return 'Recalibration vérifiée'
+    case 'log_ride_feedback': return 'Retour de sortie enregistré'
     default: return call.name
   }
 }
@@ -88,6 +114,8 @@ interface ToolContext {
   recalibrateNow: () => Promise<{ recalibrated: boolean; throughWeekNumber?: number }>
   /** Faits déjà en mémoire, pour que add_remembered_fact détecte un quasi-doublon avant d'écrire (voir isDuplicateFact, coach-chat-types.ts). */
   existingFacts: string[]
+  /** Pour log_ride_feedback (écriture sur Intervals.icu) — `null` si non connecté, le tool reste alors best-effort (écrit quand même localement). */
+  intervalsCreds: { athleteId: string; apiKey: string } | null
 }
 
 async function executeToolCall(db: Firestore, uid: string, call: CoachChatToolCall, ctx: ToolContext): Promise<ToolResult> {
@@ -172,6 +200,64 @@ async function executeToolCall(db: Firestore, uid: string, call: CoachChatToolCa
             : 'Rien à recalibrer pour le moment : soit aucun plan actif, soit le plan est déjà à jour par rapport aux semaines terminées.',
         }
       }
+      case 'log_ride_feedback': {
+        const { activityId, rpe, feel, note } = call.input as { activityId?: string; rpe?: number; feel?: number; note?: string }
+        if (!activityId) throw new Error('activityId manquant')
+        if (rpe == null && feel == null && !note?.trim()) throw new Error('Aucune information à enregistrer (rpe/feel/note)')
+
+        const ref = doc(db, `users/${uid}/sessionFeedback/${activityId}`)
+        const patch: Record<string, unknown> = { userId: uid, activityId, updatedAt: serverTimestamp() }
+        if (rpe != null) patch.rpe = rpe
+        if (feel != null) patch.feeling = intervalsFeelToFeelingLevel(feel)
+        if (note?.trim()) patch.note = note.trim()
+        await setDoc(ref, patch, { merge: true })
+
+        // Écriture Intervals.icu best-effort — jamais fatale pour le tool
+        // lui-même : l'enregistrement local ci-dessus a déjà réussi, voir
+        // updateActivity() (intervals-api.ts) pour le détail des champs.
+        // `description` REMPLACE tout le texte côté Intervals.icu (aucun
+        // endpoint d'ajout) — on relit donc le texte existant d'abord pour
+        // concaténer la note plutôt que d'écraser une description déjà
+        // présente (même convention "\n\nNotes : ..." que exportLog(),
+        // strength-log-export-button.tsx).
+        let intervalsWriteOk = false
+        if (ctx.intervalsCreds) {
+          const headers = {
+            'x-intervals-athlete-id': ctx.intervalsCreds.athleteId,
+            'x-intervals-api-key': ctx.intervalsCreds.apiKey,
+          }
+          try {
+            let description: string | undefined
+            if (note?.trim()) {
+              const getRes = await fetch(`/api/intervals/activities/${activityId}`, { headers })
+              const existing = getRes.ok ? ((await getRes.json()) as { activity?: { description?: string | null } }).activity?.description : null
+              description = existing?.trim() ? `${existing}\n\nNotes : ${note.trim()}` : `Notes : ${note.trim()}`
+            }
+            const res = await fetch(`/api/intervals/activities/${activityId}`, {
+              method: 'PUT',
+              headers: { ...headers, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ icuRpe: rpe, feel, ...(description != null ? { description } : {}) }),
+            })
+            intervalsWriteOk = res.ok
+          } catch (e) {
+            console.error('[use-coach-chat] log_ride_feedback: Intervals.icu write failed:', e)
+          }
+        }
+
+        // Le debrief est résolu dès qu'un retour a été enregistré — la
+        // conversation peut continuer sur autre chose sans que ce contexte
+        // de sortie ne s'impose à chaque message suivant.
+        try {
+          await deleteDoc(doc(db, `users/${uid}/coachMemory/activeDebrief`))
+        } catch { /* best-effort, pas grave si déjà absent/échoue */ }
+
+        return {
+          toolUseId: call.id,
+          content: intervalsWriteOk
+            ? 'Retour enregistré dans LifeCycle et mis à jour sur Intervals.icu.'
+            : 'Retour enregistré dans LifeCycle (la mise à jour sur Intervals.icu a échoué ou n\'est pas configurée — réessayable plus tard depuis le Journal).',
+        }
+      }
       default:
         return { toolUseId: call.id, content: `Outil inconnu : ${call.name}`, isError: true }
     }
@@ -201,6 +287,28 @@ export function useCoachChat() {
     return query(collection(db, `users/${user.uid}/coachChatMessages`), orderBy('createdAt', 'asc'))
   }, [db, user])
   const { data: messages, isLoading: isLoadingHistory } = useCollection<StoredChatMessage>(messagesQuery)
+
+  // Chantier "debrief Stella post-sortie" (voir CLAUDE.md) — creds pour
+  // log_ride_feedback (écriture Intervals.icu), activeDebrief pour que
+  // chaque message continue de porter le contexte structuré de la sortie
+  // en cours de debrief (voir ActiveDebrief ci-dessus).
+  const credsRef = useMemoFirebase(() => {
+    if (!user || !db) return null
+    return doc(db, `users/${user.uid}/settings/intervals`)
+  }, [db, user])
+  const { data: intervalsCredsDoc } = useDoc<IntervalsCredentialsDoc>(credsRef)
+  const intervalsCreds = useMemo(
+    () => (intervalsCredsDoc?.intervalsAthleteId && intervalsCredsDoc?.intervalsApiKey
+      ? { athleteId: intervalsCredsDoc.intervalsAthleteId, apiKey: intervalsCredsDoc.intervalsApiKey }
+      : null),
+    [intervalsCredsDoc]
+  )
+
+  const activeDebriefRef = useMemoFirebase(() => {
+    if (!user || !db) return null
+    return doc(db, `users/${user.uid}/coachMemory/activeDebrief`)
+  }, [db, user])
+  const { data: activeDebrief } = useDoc<ActiveDebrief>(activeDebriefRef)
 
   const activePlanQuery = useMemoFirebase(() => {
     if (!user || !db) return null
@@ -282,6 +390,12 @@ export function useCoachChat() {
         } : undefined,
         availableGoals: memory.goals.map((g) => ({ id: g.id, eventName: g.eventName, eventDate: g.eventDate, targetOutcome: g.targetOutcome, priority: g.priority })),
         availableInjuries: memory.injuries.map((i) => ({ id: i.id, bodyRegion: i.bodyRegion, status: i.status })),
+        rideDebrief: activeDebrief ? {
+          activityId: activeDebrief.activityId,
+          activityName: activeDebrief.activityName ?? undefined,
+          date: activeDebrief.date,
+          summaryForPrompt: activeDebrief.summaryForPrompt,
+        } : undefined,
       }
 
       let pendingToolRound: { assistantContent: Record<string, unknown>[]; toolResults: ToolResult[] } | undefined
@@ -298,7 +412,7 @@ export function useCoachChat() {
           finalText = result.data.text
           break
         }
-        const toolResults = await Promise.all(result.data.calls.map((call) => executeToolCall(db, user.uid, call, { recalibrateNow, existingFacts: memory.rememberedFacts })))
+        const toolResults = await Promise.all(result.data.calls.map((call) => executeToolCall(db, user.uid, call, { recalibrateNow, existingFacts: memory.rememberedFacts, intervalsCreds })))
         for (let i = 0; i < result.data.calls.length; i++) {
           if (!toolResults[i].isError) executedActions.push(describeToolCall(result.data.calls[i]))
         }
@@ -328,7 +442,7 @@ export function useCoachChat() {
     } finally {
       setIsSending(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow, activeDebrief, intervalsCreds])
 
   const clearHistory = useCallback(async () => {
     if (!user || !db) return

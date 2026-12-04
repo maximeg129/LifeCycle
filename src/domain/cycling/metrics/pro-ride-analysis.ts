@@ -404,14 +404,32 @@ export interface DataQualityInput {
   cadence?: number[]
   /** Historique de icu_ftp sur les activités récentes (déjà chargées pour l'historique 28/90j) — pour détecter un FTP figé depuis trop longtemps. */
   recentFtpByDate?: { date: string; ftp: number | null | undefined }[]
-  /** FTP réglée par l'athlète vs eFTP du modèle de puissance Intervals.icu (icu_pm_ftp) sur CETTE sortie — divergence = zones potentiellement désajustées. */
   setFtp?: number | null
-  modelEFtp?: number | null
+  /**
+   * ⚠️ `icu_pm_ftp` sur UNE activité n'est PAS un eFTP athlète stable malgré
+   * ce que ce fichier supposait avant correctif — confirmé via le forum
+   * Intervals.icu ("Power model now complete" : ces champs viennent du
+   * MEILLEUR EFFORT MAXIMAL de CETTE sortie, jamais de la courbe de
+   * puissance entière de l'athlète ; modèle Morton 3-paramètres, effort
+   * qualifiant de 180s à 30min — un effort court suffit à gonfler
+   * l'estimation). Un seul chiffre par sortie est donc du bruit, pas une
+   * tendance — comparer UNE sortie au FTP réglé (ancien comportement)
+   * pouvait déclencher une fausse alerte "zones désajustées" depuis une
+   * simple relance ponctuelle dans une sortie par ailleurs facile. Même
+   * discipline que `windowedTrendSignal` (HRV/FC repos, governor-types.ts) :
+   * seule une MOYENNE sur plusieurs sorties récentes avec un effort
+   * qualifiant compte, jamais un point isolé.
+   */
+  recentModelEFtpByDate?: { date: string; eftp: number | null | undefined }[]
   /** Date de référence (yyyy-MM-dd) pour le calcul "FTP figée depuis N semaines" — la date DE LA SORTIE analysée, jamais la date calendaire du jour où l'analyse est relue/régénérée. Défaut : aujourd'hui (comportement de repli seulement, un appelant réel doit toujours la fournir explicitement). */
   referenceDateIso?: string
 }
 
 const EFTP_DIVERGENCE_PCT_THRESHOLD = 5 // convention produit, pas sourcée.
+// En dessous de ce nombre de sorties récentes avec un effort qualifiant, une
+// seule relance ponctuelle peut encore dominer la moyenne — pas assez pour
+// conclure à une vraie divergence plutôt qu'au bruit d'une sortie.
+const EFTP_TREND_MIN_POINTS = 3
 
 /**
  * Détecte les anomalies de données qu'un coach humain remarquerait avant de
@@ -467,13 +485,17 @@ export function detectDataQualityFlags(input: DataQualityInput): DataQualityFlag
     }
   }
 
-  if (input.setFtp != null && input.setFtp > 0 && input.modelEFtp != null && input.modelEFtp > 0) {
-    const deltaPct = ((input.modelEFtp - input.setFtp) / input.setFtp) * 100
-    if (Math.abs(deltaPct) > EFTP_DIVERGENCE_PCT_THRESHOLD) {
-      flags.push({
-        code: 'eftp-divergence',
-        message: `eFTP du modèle de puissance Intervals.icu (${Math.round(input.modelEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — zones/cibles potentiellement désajustées.`,
-      })
+  if (input.setFtp != null && input.setFtp > 0 && input.recentModelEFtpByDate) {
+    const qualifying = input.recentModelEFtpByDate.filter((p) => p.eftp != null && p.eftp > 0) as { date: string; eftp: number }[]
+    if (qualifying.length >= EFTP_TREND_MIN_POINTS) {
+      const avgEFtp = qualifying.reduce((sum, p) => sum + p.eftp, 0) / qualifying.length
+      const deltaPct = ((avgEFtp - input.setFtp) / input.setFtp) * 100
+      if (Math.abs(deltaPct) > EFTP_DIVERGENCE_PCT_THRESHOLD) {
+        flags.push({
+          code: 'eftp-divergence',
+          message: `Moyenne de l'eFTP par sortie du modèle de puissance Intervals.icu sur les ${qualifying.length} dernières sorties avec un effort qualifiant (${Math.round(avgEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — un retest FTP pourrait être pertinent.`,
+        })
+      }
     }
   }
 

@@ -1,9 +1,9 @@
 "use client"
 
-import React, { useState } from 'react'
+import React, { useState, useEffect, Suspense } from 'react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
-import { usePathname } from 'next/navigation'
+import { usePathname, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
   Sun,
@@ -66,6 +66,33 @@ const navItems = [
   { key: 'activities' as const, href: '/coach', icon: Activity },
 ]
 
+// Chantier "debrief Stella post-sortie" (voir CLAUDE.md) — la notification
+// push du debrief pointe vers `?openStella=1` sur n'importe quelle page
+// (Stella n'a plus sa propre page, voir le commentaire plus haut) ;
+// useSearchParams() exige sa propre limite Suspense pour ne pas faire
+// basculer toute la nav (montée sur CHAQUE page authentifiée) en rendu
+// client pur, même patron déjà établi dans coach/page.tsx. Nettoie le
+// paramètre après lecture (router.replace) pour qu'un rechargement de page
+// ne rouvre pas Stella indéfiniment — même discipline que la consommation
+// du fragment OAuth Strava ("une seule fois au montage, puis effacé").
+function StellaDeepLinkListener({ onOpen }: { onOpen: () => void }) {
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const router = useRouter()
+
+  useEffect(() => {
+    if (searchParams.get('openStella') !== '1') return
+    onOpen()
+    const params = new URLSearchParams(searchParams.toString())
+    params.delete('openStella')
+    const qs = params.toString()
+    router.replace(qs ? `${pathname}?${qs}` : pathname)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
+
+  return null
+}
+
 export function AppNavigation() {
   const pathname = usePathname()
   const auth = useAuth()
@@ -81,6 +108,10 @@ export function AppNavigation() {
 
   return (
     <>
+      <Suspense fallback={null}>
+        <StellaDeepLinkListener onOpen={() => setStellaOpen(true)} />
+      </Suspense>
+
       {/* ── Desktop Sidebar ──────────────────────────────────────── */}
       <aside className="hidden md:flex flex-col w-64 h-screen fixed left-0 top-0 bg-background border-r border-border/60 z-40">
         {/* Logo */}

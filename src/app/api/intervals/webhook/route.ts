@@ -8,7 +8,10 @@ import { rideAnalysis, type RideAnalysisInput } from '@/ai/flows/ride-analysis-f
 import { parseStructuredWorkoutProfile } from '@/components/cycling/plan-calendar-types';
 import { computeIntervalAdherence, type IntervalAdherenceResult } from '@/components/coach/interval-adherence-types';
 import type { PlanWeek } from '@/components/cycling/training-plan-types';
-import { sessionsForNext7Days } from '@/components/cycling/training-plan-types';
+import { sessionsForNext7Days, currentPlanWeek } from '@/components/cycling/training-plan-types';
+import { buildDebriefSummaryForPrompt } from '@/components/coach/ride-debrief-types';
+import { coachChat } from '@/ai/flows/coach-chat-flow';
+import { Timestamp } from 'firebase-admin/firestore';
 import { computeNormalizedPower, average, type DurabilityRideEntry } from '@/components/coach/ride-analysis-types';
 import { computeDurabilityProfile, DURABILITY_TEST_DURATIONS_SECONDS } from '@/domain/cycling/metrics/durability';
 import { computeDecoupling, type DecouplingResult } from '@/domain/cycling/metrics/decoupling';
@@ -381,7 +384,8 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
   };
 
   const recentFtpByDate = recentActivities.filter((a) => a.icu_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), ftp: a.icu_ftp }));
-  const dataQualityFlags = detectDataQualityFlags({ watts, heartrate, cadence, recentFtpByDate, setFtp: ftp, modelEFtp: activity.icu_pm_ftp, referenceDateIso: activityDate });
+  const recentModelEFtpByDate = recentActivities.filter((a) => a.icu_pm_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp }));
+  const dataQualityFlags = detectDataQualityFlags({ watts, heartrate, cadence, recentFtpByDate, setFtp: ftp, recentModelEFtpByDate, referenceDateIso: activityDate });
 
   // Compliance plan/zones/intervalles — le fetch streams est déjà fait
   // plus haut (flux complet), jamais un deuxième appel juste pour watts.
@@ -468,6 +472,117 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
     title: 'Analyse de sortie prête',
     body: activity.name || 'Votre sortie a été analysée automatiquement.',
     url: '/coach?tab=rides',
+  });
+
+  // Chantier "debrief Stella post-sortie" (voir CLAUDE.md) : best-effort,
+  // jamais fatal pour l'événement — l'analyse ci-dessus est déjà persistée,
+  // un échec ici ne doit jamais faire regénérer la sortie au prochain
+  // webhook (analysisRef.exists la bloque déjà, voir plus haut).
+  try {
+    await postRideDebriefOpening({
+      db, uid, activityId, activityDate,
+      activityName: activity.name ?? null,
+      coachContext,
+      athlete,
+      activePlanWeeks,
+      durationMinutes: activity.moving_time != null ? Math.round(activity.moving_time / 60) : 0,
+      distanceKm: activity.distance != null ? Math.round(activity.distance / 100) / 10 : null,
+      avgWatts: avgWatts ?? null,
+      trainingLoad: activity.icu_training_load ?? null,
+      intensity: activity.icu_intensity ?? null,
+      existingRpe: bestRpe(activity),
+      existingFeel: activity.icu_rpe ?? null, // échelle 1-5 brute Intervals.icu — jamais feelToScore() (déjà une conversion -1..1), voir ride-debrief-types.ts.
+      headline: result.data.headline ?? null,
+      dataQualityFlagMessages: dataQualityFlags.map((f) => f.message),
+      intervalAdherenceSummary: intervalAdherence && intervalAdherence.steps.length > 0
+        ? `${intervalAdherence.withinCount}/${intervalAdherence.steps.length} étapes dans la cible`
+        : null,
+      planComplianceScore: planComplianceScore?.score ?? null,
+    });
+  } catch (e) {
+    console.error('[intervals-webhook] postRideDebriefOpening failed:', e);
+  }
+}
+
+/**
+ * Ouvre le debrief Stella automatique pour une sortie tout juste analysée —
+ * retour utilisateur : "un mécanisme de feedback du cycliste avec Stella
+ * après chaque sortie pour lui poser les questions qu'un coach poserait."
+ * Génère UN message d'ouverture (texte, jamais un tool_use — le prompt de
+ * coachChat l'interdit explicitement à ce stade) via un unique message
+ * "kickoff" synthétique, jamais persisté lui-même : seule la réponse de
+ * Stella rejoint le vrai historique visible par l'athlète. Pose aussi le
+ * marqueur `coachMemory/activeDebrief` (voir use-coach-chat.ts) pour que la
+ * PROCHAINE réponse de l'athlète, envoyée depuis le client, continue de
+ * porter ce même contexte structuré.
+ */
+async function postRideDebriefOpening(input: {
+  db: ReturnType<typeof adminFirestore>;
+  uid: string;
+  activityId: string;
+  activityDate: string;
+  activityName: string | null;
+  coachContext: string;
+  athlete: Awaited<ReturnType<IntervalsService['getAthlete']>> | null;
+  activePlanWeeks: PlanWeek[];
+  durationMinutes: number;
+  distanceKm: number | null;
+  avgWatts: number | null;
+  trainingLoad: number | null;
+  intensity: number | null;
+  existingRpe: number | null;
+  existingFeel: number | null;
+  headline: string | null;
+  dataQualityFlagMessages: string[];
+  intervalAdherenceSummary: string | null;
+  planComplianceScore: number | null;
+}): Promise<void> {
+  const { db, uid, activityId, activityDate, activityName } = input;
+
+  const summaryForPrompt = buildDebriefSummaryForPrompt({
+    durationMinutes: input.durationMinutes,
+    distanceKm: input.distanceKm,
+    avgWatts: input.avgWatts,
+    trainingLoad: input.trainingLoad,
+    intensity: input.intensity,
+    existingRpe: input.existingRpe,
+    existingFeel: input.existingFeel,
+    headline: input.headline,
+    dataQualityFlagMessages: input.dataQualityFlagMessages,
+    intervalAdherenceSummary: input.intervalAdherenceSummary,
+    planComplianceScore: input.planComplianceScore,
+  });
+
+  const planWeek = input.activePlanWeeks.length > 0 ? currentPlanWeek(input.activePlanWeeks, activityDate) : null;
+
+  const result = await coachChat({
+    messages: [{ role: 'user', content: '[Système] Une nouvelle sortie vient d\'être analysée — ouvre le debrief (voir SORTIE À DEBRIEFER ci-dessus pour les données réelles).' }],
+    coachContext: input.coachContext,
+    training: input.athlete ? { ctl: input.athlete.ctl, atl: input.athlete.atl, tsb: input.athlete.tsb, ftp: input.athlete.ftp, weightKg: input.athlete.weight } : undefined,
+    planWeek: planWeek ? { weekNumber: planWeek.weekNumber, phase: planWeek.phase, focus: planWeek.focus, targetWeeklyMinutes: planWeek.targetWeeklyMinutes } : undefined,
+    rideDebrief: { activityId, activityName: activityName ?? undefined, date: activityDate, summaryForPrompt },
+  });
+
+  if (!result.ok || result.data.type !== 'text') {
+    console.error('[intervals-webhook] postRideDebriefOpening: coachChat did not return text:', result.ok ? result.data.type : result.error);
+    return;
+  }
+
+  const now = Timestamp.now();
+  await db.collection(`users/${uid}/coachChatMessages`).add({
+    role: 'assistant',
+    content: result.data.text,
+    userId: uid,
+    createdAt: now,
+  });
+  await db.doc(`users/${uid}/coachMemory/activeDebrief`).set({
+    activityId, activityName, date: activityDate, summaryForPrompt,
+  });
+
+  await sendPushNotification(uid, {
+    title: 'Stella a une question sur ta sortie',
+    body: activityName || 'Un petit debrief pour mieux ajuster la suite.',
+    url: '/cycling?openStella=1',
   });
 }
 

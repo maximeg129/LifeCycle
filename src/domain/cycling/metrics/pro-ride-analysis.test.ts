@@ -269,13 +269,52 @@ describe('detectDataQualityFlags', () => {
     expect(flags.some((f) => f.code === 'stale-ftp')).toBe(false)
   })
 
-  it('flags eFTP divergence beyond the threshold', () => {
-    const flags = detectDataQualityFlags({ setFtp: 250, modelEFtp: 280 })
+  it('flags eFTP divergence when the TREND across several recent rides diverges beyond the threshold', () => {
+    const recentModelEFtpByDate = [
+      { date: '2025-11-10', eftp: 278 },
+      { date: '2025-11-20', eftp: 282 },
+      { date: '2025-11-28', eftp: 280 },
+    ]
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
     expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(true)
   })
 
+  it('never flags eFTP divergence from a SINGLE noisy ride, even a large one — a single qualifying effort is noise, not a trend', () => {
+    // Exactly the bug reported by the user: one ride's isolated max effort
+    // (icu_pm_ftp, confirmed by Intervals.icu's own forum to be derived from
+    // just that ride's best 180s-30min effort) used to trigger this flag
+    // alone — now requires EFTP_TREND_MIN_POINTS qualifying rides.
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate: [{ date: '2025-11-28', eftp: 310 }] })
+    expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
+  })
+
+  it('does not flag when there are enough points but they do not actually diverge on average', () => {
+    const recentModelEFtpByDate = [
+      { date: '2025-11-10', eftp: 248 },
+      { date: '2025-11-20', eftp: 252 },
+      { date: '2025-11-28', eftp: 251 },
+    ]
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
+    expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
+  })
+
+  it('ignores non-qualifying (null) points toward the minimum-points threshold', () => {
+    const recentModelEFtpByDate = [
+      { date: '2025-11-10', eftp: 280 },
+      { date: '2025-11-15', eftp: null },
+      { date: '2025-11-20', eftp: null },
+    ]
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
+    expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
+  })
+
   it('no flags on clean data', () => {
-    expect(detectDataQualityFlags({ watts: [200, 210, 220], heartrate: [140, 145, 150], cadence: [85, 86, 87], setFtp: 250, modelEFtp: 252 })).toEqual([])
+    const recentModelEFtpByDate = [
+      { date: '2025-11-10', eftp: 251 },
+      { date: '2025-11-20', eftp: 253 },
+      { date: '2025-11-28', eftp: 252 },
+    ]
+    expect(detectDataQualityFlags({ watts: [200, 210, 220], heartrate: [140, 145, 150], cadence: [85, 86, 87], setFtp: 250, recentModelEFtpByDate })).toEqual([])
   })
 })
 

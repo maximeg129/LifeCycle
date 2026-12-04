@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { feelingScore, feedbackDocIdForActivity, feedbackDocIdForDay } from './session-feedback-types'
+import { feelingScore, feedbackDocIdForActivity, feedbackDocIdForDay, intervalsFeelToFeelingLevel } from './session-feedback-types'
 
 describe('feelingScore', () => {
   it('averages feeling and motivation', () => {
@@ -22,5 +22,19 @@ describe('feedbackDocIdForActivity / feedbackDocIdForDay', () => {
   })
   it('prefixes daily check-ins to avoid colliding with activity ids', () => {
     expect(feedbackDocIdForDay('2026-03-20')).toBe('daily-2026-03-20')
+  })
+})
+
+describe('intervalsFeelToFeelingLevel', () => {
+  it('maps the top-of-scale (Strong/Good) values to "bien"', () => {
+    expect(intervalsFeelToFeelingLevel(1)).toBe('bien')
+    expect(intervalsFeelToFeelingLevel(2)).toBe('bien')
+  })
+  it('maps the middle value to "neutre"', () => {
+    expect(intervalsFeelToFeelingLevel(3)).toBe('neutre')
+  })
+  it('maps the bottom-of-scale values to "mauvais"', () => {
+    expect(intervalsFeelToFeelingLevel(4)).toBe('mauvais')
+    expect(intervalsFeelToFeelingLevel(5)).toBe('mauvais')
   })
 })
