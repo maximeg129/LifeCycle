@@ -5841,6 +5841,54 @@ pour les autres garde-fous déterministes de ce fichier, garanti par constructio
 testée) — à confirmer par l'utilisateur à la prochaine génération réelle d'une semaine proche d'un
 objectif daté.
 
+## Fix réel : `generateJson` retente une fois sur réponse mal formée (plan multi-objectifs)
+
+Retour utilisateur, capture d'écran à l'appui : "L'IA n'a pas pu générer de plan / La réponse de
+l'IA n'a pas le format attendu : Required" — en générant un plan de saison (voir "Gestion du plan
+— objectifs multi-saison" plus haut). Même famille de message Zod générique que les bugs
+`restSeconds`/`repsMin`/`repsMax`/`sessionLocationAdjustment` déjà documentés dans ce fichier, mais
+cette fois sur `trainingPlanGeneration` et sans cause structurelle identifiable : ce flow suit déjà
+EXACTEMENT le même gabarit "(plus les champs de contrat obligatoires décrits plus haut...)" que les
+7 autres flows coach JSON de l'app (vérifié par grep) — aucune divergence de prompt à corriger,
+contrairement à `sessionLocationAdjustment` (qui n'avait, lui, carrément aucun gabarit).
+
+**Diagnostic** — le message "Required" vient de `result.error.issues[0].message` dans
+`generateJson()` (`anthropic.ts`) : la réponse JSON du modèle était syntaxiquement valide mais
+omettait une clé requise quelque part. `trainingPlanGeneration` est le flow dont le tableau `weeks`
+peut atteindre 24 entrées (`MAX_PLAN_WEEKS`, bien plus long que `planWeekSessions` — 2-5 séances, ou
+`dailyWorkoutRecommendation` — une seule) : un oubli de champ (`focus`/`targetWeeklyMinutes`/
+`phase`) sur une entrée tardive d'un tableau long est un défaut d'échantillonnage connu des LLM sur
+des générations répétitives longues, pas un problème de prompt — **invérifiable avec certitude
+depuis ce sandbox** (pas d'`ANTHROPIC_API_KEY`), mais cohérent avec le fait qu'aucun des 7 autres
+flows (tableaux bien plus courts) n'a jamais montré ce symptôme.
+
+**Correctif, à la source plutôt que sur un seul flow** — `generateJson()` (`anthropic.ts`), le point
+d'entrée JSON PARTAGÉ par les 8 flows de l'app (6 via `invokeCoachJson`, 2 directs — voir
+`invokeCoach.ts`), retente désormais une fois (`MAX_JSON_ATTEMPTS = 2`) toute réponse mal formée —
+texte absent, pas de JSON exploitable, JSON invalide, ou échec de validation du schéma — en
+renvoyant EXACTEMENT la même requête : un nouvel échantillonnage a de bonnes chances de corriger un
+défaut stochastique, bien plus efficace qu'une seconde tentative sur un prompt inchangé ne
+résoudrait jamais un vrai défaut structurel (dans ce cas, retenter n'aurait pas aidé pour
+`sessionLocationAdjustment`, dont CHAQUE tentative aurait échoué de la même façon faute de gabarit —
+ce correctif-ci ne remplace donc pas la discipline "un gabarit JSON complet dans le prompt", il
+couvre le résidu stochastique qui subsiste même avec un prompt déjà correct). **Jamais retenté pour
+un échec de l'appel API lui-même** (réseau/clé invalide/quota, capturé dans un `catch` séparé) —
+une panne réelle échouerait très probablement de la même façon instantanément, et mérite de
+remonter telle quelle plutôt que doubler la latence pour rien. Bénéfice immédiat pour les 8 flows
+de l'app, pas seulement `trainingPlanGeneration` — même raisonnement que les autres correctifs
+posés au niveau du helper partagé plutôt que dupliqués par flow (`bestAverageWatts`, `feelToScore`).
+
+**Diagnostic amélioré en prime** — le message d'erreur final cite désormais aussi le chemin du
+champ fautif (`issues[0].path`, ex. `(champ "weeks.17.focus")`) en plus de son message générique
+("Required") — pour qu'une prochaine occurrence soit identifiable sans deviner, si jamais les 2
+tentatives échouent toutes les deux.
+
+Aucun nouveau test (pas de logique pure à isoler — `anthropic.ts` appelle l'API Claude réelle, sans
+mock dans ce projet, même limite déjà documentée pour les autres routes serveur) — 1138/1138 tests
+inchangés, tsc/eslint/build clean. Invérifiable en conditions réelles depuis ce sandbox (pas
+d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à la prochaine génération d'un plan,
+particulièrement un plan multi-objectifs à volume de semaines élevé.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
