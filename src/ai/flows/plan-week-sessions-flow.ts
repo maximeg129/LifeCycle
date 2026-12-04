@@ -51,7 +51,19 @@ const PlanWeekSessionsInputSchema = z.object({
     researchDifficulty: z.string().optional().describe("Principales difficultés de l'épreuve, si connues."),
     researchTrainingDemands: z.string().optional().describe("Ce que l'épreuve demande comme capacités à l'entraînement, si analysé."),
     researchFinishDefinition: z.string().optional().describe('Ce que signifie terminer/réussir cette épreuve, si connu.'),
-  })).optional().describe("Objectif(s) daté(s) dont le jour J tombe dans CETTE semaine — vide/absent si aucun. Pour CHAQUE entrée, produis EXACTEMENT UNE séance supplémentaire avec isGoalDay=true, dans le MÊME ORDRE que cette liste."),
+    // Retour utilisateur, suite directe : "develop le day by day camp, soit
+    // en definissant un objectif d'entrainement potentiel sur chaque jour
+    // de camp pour en tirer le meilleur." Présent UNIQUEMENT pour un camp
+    // multi-jours (goalDayOccurrences, training-plan-types.ts) — absent
+    // pour une course/cyclosportive (un seul jour, rien à distinguer).
+    // Position ABSOLUE dans le camp entier, même si seule une partie des
+    // jours tombe dans CETTE semaine (un camp peut chevaucher deux
+    // semaines du plan) — donne au modèle le contexte nécessaire pour
+    // situer ce jour précis dans la progression globale du camp sans avoir
+    // besoin de voir les autres jours.
+    campDayIndex: z.number().optional().describe('Position (1-based) de ce jour dans le camp entier — présent UNIQUEMENT pour un camp multi-jours.'),
+    campDayCount: z.number().optional().describe('Nombre total de jours du camp — présent ssi campDayIndex l\'est.'),
+  })).optional().describe("Objectif(s) daté(s) dont au moins un jour tombe dans CETTE semaine (un camp multi-jours produit une entrée PAR JOUR, voir campDayIndex/campDayCount) — vide/absent si aucun. Pour CHAQUE entrée, produis EXACTEMENT UNE séance supplémentaire avec isGoalDay=true, dans le MÊME ORDRE que cette liste."),
   training: z.object({
     ctl: z.number().optional(),
     atl: z.number().optional(),
@@ -127,13 +139,14 @@ export async function planWeekSessions(input: PlanWeekSessionsInput): Promise<Fl
   if (goalDays.length > 0) {
     sections.push(
       [
-        "OBJECTIF(S) DONT LE JOUR J TOMBE DANS CETTE SEMAINE (voir règle dédiée ci-dessous) :",
+        "OBJECTIF(S) DONT AU MOINS UN JOUR TOMBE DANS CETTE SEMAINE (voir règle dédiée ci-dessous) :",
         ...goalDays.map((g, i) => {
           const measures = [
             g.distanceKm != null ? `${g.distanceKm} km` : null,
             g.elevationM != null ? `${g.elevationM} m D+` : null,
           ].filter((v): v is string => v != null);
           const details = [
+            g.campDayCount != null ? `JOUR ${g.campDayIndex}/${g.campDayCount} DU CAMP` : null,
             measures.length > 0 ? `[${measures.join(', ')}]` : null,
             g.researchProfile ? `Profil : ${g.researchProfile}` : null,
             g.researchDifficulty ? `Difficultés : ${g.researchDifficulty}` : null,
@@ -184,7 +197,8 @@ Règles impératives :
 - ${SESSION_TARGET_VOCABULARY_GUIDANCE}
 - ${NO_WEEKDAY_IN_SESSION_TEXT_GUIDANCE}
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
-${goalDays.length > 0 ? `- JOUR DE L'OBJECTIF : pour CHAQUE entrée listée dans "OBJECTIF(S) DONT LE JOUR J TOMBE DANS CETTE SEMAINE", produis EXACTEMENT UNE séance supplémentaire avec "isGoalDay": true, dans le MÊME ORDRE que cette liste — c'est le jour de la course/du camp lui-même, PAS une séance d'entraînement normale. Propose un rythme/une durée/un effort réaliste pour CETTE épreuve précise, fondé UNIQUEMENT sur les informations réelles listées (distance/dénivelé/profil/difficulté/exigences) — si une information manque, dis-le honnêtement dans le rationale ("durée estimée non disponible faute de distance connue") plutôt que d'inventer un chiffre à l'aveugle. durationMinutes de CES séances ne compte PAS dans le volume cible de la semaine (budget séparé, comme la musculation). Ne mets JAMAIS "isGoalDay": true sur une autre séance.` : ''}
+${goalDays.length > 0 ? `- JOUR DE L'OBJECTIF : pour CHAQUE entrée listée dans "OBJECTIF(S) DONT AU MOINS UN JOUR TOMBE DANS CETTE SEMAINE", produis EXACTEMENT UNE séance supplémentaire avec "isGoalDay": true, dans le MÊME ORDRE que cette liste — c'est le jour de la course/du camp lui-même, PAS une séance d'entraînement normale. Propose un rythme/une durée/un effort réaliste pour CETTE épreuve précise, fondé UNIQUEMENT sur les informations réelles listées (distance/dénivelé/profil/difficulté/exigences) — si une information manque, dis-le honnêtement dans le rationale ("durée estimée non disponible faute de distance connue") plutôt que d'inventer un chiffre à l'aveugle. durationMinutes de CES séances ne compte PAS dans le volume cible de la semaine (budget séparé, comme la musculation). Ne mets JAMAIS "isGoalDay": true sur une autre séance.
+- CAMP MULTI-JOURS (entrée portant "JOUR N/T DU CAMP") : chaque jour doit avoir un OBJECTIF D'ENTRAÎNEMENT DIFFÉRENT et COHÉRENT avec sa position dans le camp entier (N/T), pour en tirer le meilleur bénéfice — ne JAMAIS répéter le même contenu/intensité d'un jour à l'autre. Pense en progression sur l'ensemble du séjour : les 1-2 premiers jours servent à prendre ses repères/s'acclimater (intensité modérée, volume raisonnable) ; les jours intermédiaires portent le plus gros volume/la charge principale du camp (c'est là que la surcompensation attendue du séjour se construit) ; si le camp est assez long, consacre un jour vers son milieu/sa fin à l'effort le plus qualitatif (seuil/VO2max/une simulation de l'objectif réel si pertinent) ; le(s) dernier(s) jour(s) redescendent en charge (récupération active/volume réduit) pour repartir sans fatigue accumulée excessive. Si tu ne vois que QUELQUES jours du camp dans cette liste (le camp peut chevaucher deux semaines du plan), utilise QUAND MÊME l'indication "JOUR N/T DU CAMP" de chaque entrée pour situer correctement ces jours dans la progression globale, même sans voir les jours restants.` : ''}
 - Chaque séance a un "sessionKind" ("cycling" ou "strength") : une séance "cycling" porte structuredWorkout et
   fueling (jamais strengthExercises) ; une séance "strength" porte strengthExercises (jamais structuredWorkout
   ni fueling — l'alimentation à l'effort ne s'applique pas à une séance de musculation).

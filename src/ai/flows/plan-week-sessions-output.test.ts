@@ -14,7 +14,7 @@
 // signalée pour une séance qui enfreint la grille S05.
 
 import { describe, it, expect } from 'vitest'
-import type { PlanWeekSessionsOutput, PlanWeekSession } from './plan-week-sessions-flow'
+import type { PlanWeekSessionsOutput, PlanWeekSession, PlanWeekSessionsInput } from './plan-week-sessions-flow'
 import { validateStrengthSession, type MovementPattern } from '@/domain/cycling/validation/strengthSessionValidator'
 
 /** Réponse plausible du modèle pour une semaine "build" avec musculation demandée — forme exacte que le prompt de plan-week-sessions-flow.ts demande (voir son exemple JSON). */
@@ -217,5 +217,27 @@ describe('plan-week-sessions-flow — realistic strength session fixture', () =>
     } satisfies PlanWeekSession
     expect(withPacing.isGoalDay).toBe(true)
     expect(withoutPacing.structuredWorkout).toBeUndefined()
+  })
+
+  // Retour utilisateur, suite directe : "develop le day by day camp, soit
+  // en definissant un objectif d'entrainement potentiel sur chaque jour de
+  // camp pour en tirer le meilleur." Les deux nouveaux champs
+  // campDayIndex/campDayCount vivent sur l'INPUT (PlanWeekSessionsInput),
+  // jamais sur l'output — ce fixture confirme qu'un appel avec plusieurs
+  // jours d'un même camp, chacun à sa propre position, satisfait bien le
+  // vrai schéma d'entrée réel du flow.
+  it('a multi-day camp input — several goalDays entries tagged with campDayIndex/campDayCount — satisfies the real PlanWeekSessionsInput type', () => {
+    const input: PlanWeekSessionsInput = {
+      weekNumber: 3,
+      phase: 'build',
+      focus: 'Volume en montagne',
+      targetWeeklyMinutes: 600,
+      goalDays: [
+        { eventName: 'Camp Alpes 2026', kindLabel: "Camp d'entraînement", campDayIndex: 2, campDayCount: 5, elevationM: 15000 },
+        { eventName: 'Camp Alpes 2026', kindLabel: "Camp d'entraînement", campDayIndex: 3, campDayCount: 5, elevationM: 15000 },
+      ],
+    } satisfies PlanWeekSessionsInput
+    expect(input.goalDays).toHaveLength(2)
+    expect(input.goalDays?.map((g) => g.campDayIndex)).toEqual([2, 3])
   })
 })

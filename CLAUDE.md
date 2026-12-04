@@ -5985,6 +5985,10 @@ d'effort) serait un chantier distinct, non construit ici : la demande utilisateu
 mars" comme exemple d'une course ponctuelle, et marquer honnêtement le PREMIER jour d'un camp reste
 strictement supérieur au comportement précédent (aucun marquage du tout).
 
+⚠️ **Limitation levée dans la foulée** — voir "Plan : camp multi-jours — un objectif
+d'entraînement distinct par jour" juste en dessous, construit immédiatement après ce chantier sur
+demande explicite de l'utilisateur.
+
 Tests (`training-plan-types.test.ts`, 23 nouveaux : `enforceGoalWeekPhase` ×7, `goalDaysWithinWeek`
 ×4, `buildGoalDayFallbackSession` ×5, réservation de dates dans `assignSessionDates` ×2 et
 `assignSessionDatesByAvailability` ×2 ; `plan-week-sessions-output.test.ts`, 1 nouveau — une séance
@@ -5995,6 +5999,86 @@ conditions réelles sans `ANTHROPIC_API_KEY` (absente de ce sandbox) — seules 
 déterministes ((a) la phase forcée, (c) le marquage/la date du jour J, toujours corrects par
 construction) sont garanties indépendamment du modèle ; à confirmer par l'utilisateur à la
 prochaine génération réelle d'une semaine contenant un objectif daté.
+
+## Plan : camp multi-jours — un objectif d'entraînement distinct par jour
+
+Retour utilisateur, suite directe du chantier ci-dessus : "crée la PR et merge-la et ensuite
+develop le day by day camp, soit en definissant un objectif d'entrainement potentiel sur chaque
+jour de camp pour en tirer le meilleur." Lève la limitation explicitement documentée juste
+au-dessus — un camp (`CoachGoal.eventDate` = début, `endDate` = fin) n'obtenait jusqu'ici qu'UNE
+séance `isGoalDay`, sur son premier jour seulement.
+
+**`goalDayOccurrences()`** (`training-plan-types.ts`, pur/testé) — expanse UN objectif en UNE
+occurrence PAR JOUR réellement vécu : pour un camp dont `endDate` est bien après `anchorDate`, un
+jour par date du camp (inclusive des deux bornes), chacune portant sa propre `anchorDate` (CE jour
+précis, jamais le jour de début du camp réutilisé pour toutes) + sa position
+(`campDayIndex`/`campDayCount`, 1-based) ; pour tout le reste (course/cyclosportive, ou un camp
+dégénéré sans `endDate` exploitable — compte rendu avant ce chantier), une seule occurrence
+inchangée, jamais de régression. **`goalDaysWithinWeek()`** (déjà existante) `flatMap` désormais
+par cette fonction avant de filtrer par semaine — un camp qui chevauche deux semaines du plan
+produit donc naturellement des occurrences dans chacune, chacune gardant sa position ABSOLUE dans
+le camp entier (jamais réindexée relativement à la semaine courante).
+
+**`PlanGoalForDayAnchor`** gagne `endDate?`/`campDayIndex?`/`campDayCount?` — `endDate` n'est lu
+qu'en entrée (avant expansion, pour décider s'il y a plusieurs jours à produire) ;
+`campDayIndex`/`campDayCount` ne sont posés QUE par `goalDayOccurrences()` elle-même, jamais par
+l'appelant initial (`use-generate-week-sessions.ts`'s `datedGoalsForDayAnchor`, qui thread
+désormais `endDate: g.endDate` depuis `CoachGoal` en plus des champs déjà câblés au chantier
+précédent).
+
+**Une vraie proposition IA différente par jour, jamais répétée** (`plan-week-sessions-flow.ts`) —
+`goalDays` (l'input déjà en place) gagne `campDayIndex?`/`campDayCount?` par entrée ; le bloc
+"OBJECTIF(S)..." du prompt cite désormais "JOUR N/T DU CAMP" pour chaque entrée concernée. Nouvelle
+règle impérative dédiée (distincte de la règle "JOUR DE L'OBJECTIF" déjà en place, qui continue de
+couvrir le cas course/cyclosportive à un seul jour) : chaque jour d'un camp doit porter un objectif
+DIFFÉRENT et cohérent avec sa position dans le camp ENTIER — jamais le même contenu/la même
+intensité répétée d'un jour à l'autre — en pensant la progression sur tout le séjour (prise de
+repères les 1-2 premiers jours → charge/volume principal au milieu → un jour qualitatif
+seuil/VO2max si le camp est assez long → redescente en charge les derniers jours pour repartir sans
+fatigue excessive). Si un appel de génération ne voit qu'une partie des jours du camp (celui-ci
+chevauche deux semaines du plan — chaque semaine est générée dans son propre appel, jamais toutes
+en même temps, voir "vue calendrier v2" plus haut), l'indication "JOUR N/T DU CAMP" lui donne quand
+même le contexte absolu nécessaire pour situer correctement ces jours dans la progression globale,
+sans jamais avoir besoin de voir les jours restants dans le même appel.
+
+**Garanties déterministes inchangées, étendues à chaque occurrence** — `buildGoalDayFallbackSession()`
+suffixe désormais le titre "Jour N/T" pour une occurrence de camp multi-jours (`campDayCount > 1`
+uniquement — jamais pour une course/cyclosportive, un seul jour n'a pas besoin d'être numéroté),
+et cite "Jour N/T du camp" dans son `rationale` honnête faute de proposition IA exploitable. Le zip
+par index dans `use-generate-week-sessions.ts` (déjà en place) continue de fonctionner tel quel :
+`goalDaysThisWeek` porte maintenant une entrée PAR JOUR de camp plutôt qu'une par objectif, chacune
+reste zippée positionnellement contre la session IA correspondante (ou le repli déterministe),
+`campDayIndex`/`campDayCount` recopiés sur la séance finale via un spread conditionnel — jamais une
+clé `undefined` explicite écrite ensuite dans Firestore (même piège déjà documenté pour
+`strengthValidation` plus haut dans ce fichier). `reservedDates`/`applyPreRaceIntensityGuard`
+héritent automatiquement du bon comportement : CHAQUE jour du camp est désormais réservé (plus
+seulement le premier), donc aucune séance normale ne peut jamais être placée par-dessus un jour de
+camp quel qu'il soit.
+
+**UI** (`plan-session-detail.tsx`) — le badge "Jour J" devient "Camp — Jour N/T" pour une
+occurrence de camp multi-jours (`session.campDayCount > 1`), inchangé ("Jour J") pour une
+course/cyclosportive. Les tuiles compactes (`plan-week-calendar.tsx`/`plan-next-sessions-list.tsx`,
+déjà traitées au chantier précédent — icône `Flag`/anneau primaire) n'ont pas eu besoin de
+changement : elles héritent automatiquement du bon marquage visuel pour CHAQUE jour du camp, sans
+connaître elles-mêmes la numérotation (visible dans la feuille de détail au tap).
+
+**Portée volontairement limitée à `enforceGoalWeekPhase`/`checkGoalTapering` inchangés** — ces
+deux garde-fous (phase forcée "Pic"/avertissement d'affûtage, voir le chantier précédent) continuent
+de ne regarder QUE la date d'ancrage (début) du goal via `memory.goals`/`goalAnchorDate()`, jamais
+expansée en occurrences par jour : forcer "Pic" sur TOUTE la durée d'un camp multi-semaines n'aurait
+pas de sens (un camp est un bloc de volume/construction, pas un affûtage pré-course) — rien dans la
+demande utilisateur ("définir un objectif... sur chaque jour") ne portait sur la phase de la
+semaine elle-même, seulement sur le contenu jour par jour, donc non retouché ici.
+
+Tests (`training-plan-types.test.ts`, 10 nouveaux : `goalDayOccurrences` ×5, `goalDaysWithinWeek`
+×2 pour l'expansion multi-semaines/l'interclassement avec une course, `buildGoalDayFallbackSession`
+×3 pour le suffixe "Jour N/T" ; `plan-week-sessions-output.test.ts`, 1 nouveau — plusieurs entrées
+`goalDays` d'un même camp, chacune à sa position, satisfont bien le vrai schéma d'entrée) —
+1171/1171 au total, tsc/eslint/build clean. Comme pour le chantier précédent, la qualité réelle de
+la progression proposée par l'IA à travers les jours du camp reste invérifiable sans
+`ANTHROPIC_API_KEY` (absente de ce sandbox) — seules les garanties déterministes (numérotation,
+réservation de chaque jour, repli sans IA) sont garanties par construction ; à confirmer par
+l'utilisateur à la prochaine génération réelle d'une semaine couvrant un camp multi-jours.
 
 ## Modèle de Données Firestore
 

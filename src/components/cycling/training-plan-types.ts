@@ -77,6 +77,15 @@ export type PlanWeekSessionWithValidation = PlanWeekSession & {
   isGoalDay?: boolean
   /** Nom de l'objectif représenté — présent seulement quand isGoalDay est vrai. */
   goalEventName?: string
+  /**
+   * Retour utilisateur : "develop le day by day camp... pour en tirer le
+   * meilleur" — position de CETTE occurrence dans un camp multi-jours
+   * (1-based). Absent pour une course/cyclosportive (un seul jour), pour
+   * un camp d'un seul jour, ou pour toute séance qui n'est pas isGoalDay.
+   */
+  campDayIndex?: number
+  /** Nombre total de jours du camp — présent ssi campDayIndex l'est. */
+  campDayCount?: number
 }
 
 const MIN_WEEKLY_MINUTES = 60
@@ -1482,39 +1491,77 @@ export interface PlanGoalForTapering {
   anchorDate: string
 }
 
-// ── Jour de l'objectif, clairement marqué dans le plan ───────────────────
+// ── Jour(s) de l'objectif, clairement marqué(s) dans le plan ─────────────
 //
-// Retour utilisateur : "si il y a une course specifique... tu dois avoir
-// le pic le 14 mars avec si possible meme une proposition de rythme /
-// duree / effort... tu dois clairement noter les jours de courses/camp."
-// Portée consciemment limitée à la date d'ANCRAGE d'un objectif
-// (anchorDate — le jour même pour une course/cyclosportive, le jour de
-// DÉBUT pour un camp) : générer un contenu jour par jour pour toute la
-// durée d'un camp multi-jours est un chantier à part (hors scope ici, pas
-// construit) — le premier jour d'un camp reste malgré tout clairement
-// marqué, ce qui couvre déjà le cas dominant de la demande (un jour de
-// course précis).
+// Retour utilisateur (chantier initial) : "si il y a une course
+// specifique... tu dois avoir le pic le 14 mars avec si possible meme une
+// proposition de rythme / duree / effort... tu dois clairement noter les
+// jours de courses/camp." Suite directe, retour utilisateur : "develop le
+// day by day camp, soit en definissant un objectif d'entrainement
+// potentiel sur chaque jour de camp pour en tirer le meilleur" — un camp
+// (CoachGoal.eventDate = début, endDate = fin) obtient désormais UNE
+// occurrence par jour du camp (goalDayOccurrences ci-dessous), chacune
+// portant sa position (campDayIndex/campDayCount) pour que l'IA compose
+// une progression cohérente sur toute la durée plutôt que de traiter
+// chaque jour isolément — une course/cyclosportive reste un seul jour
+// (comportement du chantier précédent, inchangé).
 
 /**
  * Un objectif daté, avec les informations réelles disponibles pour nourrir
  * une proposition de rythme/effort pour le jour lui-même (voir
  * buildGoalDayFallbackSession ci-dessous et planWeekSessions,
  * plan-week-sessions-flow.ts) — jamais un chiffre inventé si l'info
- * manque, ces champs restent alors simplement absents.
+ * manque, ces champs restent alors simplement absents. Sert à la fois
+ * d'INPUT (un objectif, avant expansion) et d'OUTPUT (une occurrence d'un
+ * jour précis, après goalDayOccurrences) — `anchorDate` porte alors le
+ * jour RÉEL de cette occurrence, jamais le jour de début du goal d'origine.
  */
 export interface PlanGoalForDayAnchor extends PlanGoalForTapering {
   kind: GoalKind
+  /** Camp uniquement (CoachGoal.endDate) — date de FIN. Absent pour une course/cyclosportive, ou pour un camp dont la durée n'est pas encore renseignée (dégrade alors sur un seul jour, voir goalDayOccurrences). */
+  endDate?: string
   distanceKm?: number
   elevationM?: number
   researchProfile?: string
   researchDifficulty?: string
   researchTrainingDemands?: string
   researchFinishDefinition?: string
+  /**
+   * Position de CETTE occurrence dans un camp multi-jours (1-based) —
+   * posée par goalDayOccurrences(), jamais par l'appelant initial. Absent
+   * pour une course/cyclosportive, ou pour un camp d'un seul jour (rien à
+   * distinguer d'une course dans ce cas).
+   */
+  campDayIndex?: number
+  /** Nombre total de jours du camp — présent ssi campDayIndex l'est. */
+  campDayCount?: number
 }
 
-/** Les objectifs dont le jour (anchorDate) tombe dans les bornes de CETTE semaine, triés par date. */
+/**
+ * Expanse un objectif en une occurrence PAR JOUR réellement vécu : pour un
+ * camp avec `endDate` > `anchorDate`, un jour par date du camp (inclusive),
+ * chacun avec sa propre `anchorDate` (CE jour précis) + sa position
+ * (campDayIndex/campDayCount) ; pour tout le reste (course/cyclosportive,
+ * ou un camp dégénéré sans endDate exploitable), une seule occurrence
+ * inchangée — jamais de régression pour le cas déjà construit.
+ */
+export function goalDayOccurrences(goal: PlanGoalForDayAnchor): PlanGoalForDayAnchor[] {
+  if (goal.kind !== 'camp' || !goal.endDate || goal.endDate <= goal.anchorDate) return [goal]
+  const start = new Date(`${goal.anchorDate}T00:00:00`)
+  const end = new Date(`${goal.endDate}T00:00:00`)
+  const dayCount = differenceInCalendarDays(end, start) + 1
+  return Array.from({ length: dayCount }, (_, i) => ({
+    ...goal,
+    anchorDate: format(addDays(start, i), 'yyyy-MM-dd'),
+    campDayIndex: i + 1,
+    campDayCount: dayCount,
+  }))
+}
+
+/** Les jours d'objectif (après expansion d'un camp multi-jours, voir goalDayOccurrences) dont la date tombe dans les bornes de CETTE semaine, triés par date. */
 export function goalDaysWithinWeek(week: PlanWeekSkeleton, goals: PlanGoalForDayAnchor[]): PlanGoalForDayAnchor[] {
   return goals
+    .flatMap((g) => goalDayOccurrences(g))
     .filter((g) => g.anchorDate >= week.startDate && g.anchorDate <= week.endDate)
     .sort((a, b) => a.anchorDate.localeCompare(b.anchorDate))
 }
@@ -1527,25 +1574,35 @@ export function goalDaysWithinWeek(week: PlanWeekSkeleton, goals: PlanGoalForDay
  * d'enrichir avec la proposition de l'IA avant de retomber ici en cas
  * d'échec/d'omission). `durationMinutes: 0` est un sentinel honnête "non
  * estimé" — jamais une durée de course inventée depuis la distance (ça
- * supposerait une vitesse moyenne arbitraire).
+ * supposerait une vitesse moyenne arbitraire). Titre suffixé "Jour N/T"
+ * pour une occurrence de camp multi-jours (campDayCount > 1) — jamais pour
+ * une course/cyclosportive, un seul jour n'a pas besoin d'être numéroté.
  */
 export function buildGoalDayFallbackSession(goal: PlanGoalForDayAnchor): PlanWeekSessionWithValidation {
   const measures = [
     goal.distanceKm != null ? `${goal.distanceKm} km` : null,
     goal.elevationM != null ? `${goal.elevationM} m D+` : null,
   ].filter((v): v is string => v != null)
+  const isMultiDayCamp = goal.campDayCount != null && goal.campDayCount > 1
+  const dayLabel = isMultiDayCamp ? ` — Jour ${goal.campDayIndex}/${goal.campDayCount}` : ''
+  const dayPhrase = isMultiDayCamp ? `Jour ${goal.campDayIndex}/${goal.campDayCount} du camp` : "Jour de l'objectif"
   return {
     sessionKind: 'cycling',
-    title: goal.eventName,
+    title: `${goal.eventName}${dayLabel}`,
     sportType: 'Ride',
     durationMinutes: 0,
     intensityLabel: GOAL_KIND_LABELS[goal.kind],
     rationale:
       measures.length > 0
-        ? `Jour de l'objectif — ${measures.join(', ')}. Pas de proposition de rythme disponible pour cette édition.`
-        : "Jour de l'objectif. Pas de proposition de rythme disponible pour cette édition.",
+        ? `${dayPhrase} — ${measures.join(', ')}. Pas de proposition de rythme disponible pour cette édition.`
+        : `${dayPhrase}. Pas de proposition de rythme disponible pour cette édition.`,
     isGoalDay: true,
     goalEventName: goal.eventName,
+    // Jamais `campDayIndex: undefined` explicite — Firestore updateDoc
+    // rejette les valeurs undefined explicites (même piège déjà documenté
+    // pour strengthValidation plus haut dans ce fichier) ; spread
+    // conditionnel plutôt qu'une clé toujours présente mais parfois vide.
+    ...(goal.campDayIndex != null ? { campDayIndex: goal.campDayIndex, campDayCount: goal.campDayCount } : {}),
     date: goal.anchorDate,
   }
 }
