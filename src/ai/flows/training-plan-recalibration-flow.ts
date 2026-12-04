@@ -29,6 +29,7 @@ import { z } from 'zod';
 import { type FlowResult } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
+import { RecoveryBlockSchema, formatRecoveryBlock } from '@/ai/recovery-block';
 
 const PlanPhaseEnum = z.enum(['base', 'build', 'peak', 'taper', 'recovery']);
 
@@ -37,9 +38,16 @@ const PlanWeekContentSchema = z.object({
   phase: PlanPhaseEnum,
   focus: z.string(),
   targetWeeklyMinutes: z.number(),
-  notes: z.string().optional(),
+  // .nullable() en plus de .optional() — même bug déjà rencontré et corrigé
+  // pour trainingPlanGeneration (CLAUDE.md "Fix réel : planWeekSessions
+  // échouait sur 'Expected number, received null'") : ce correctif-ci
+  // demande désormais un "pourquoi" rempli pour CHAQUE semaine (voir le
+  // prompt plus bas), augmentant le risque que le modèle réponde `null`
+  // plutôt que d'omettre la clé pour une semaine sans changement notable —
+  // corrigé préventivement avant que ça ne reproduise le même bug.
+  notes: z.string().nullable().optional(),
   /** Volume musculation hebdo, si le plan en a un (voir training-plan-types.ts) — absent si la musculation n'a jamais été demandée pour ce plan. */
-  targetStrengthMinutes: z.number().optional(),
+  targetStrengthMinutes: z.number().nullable().optional(),
 });
 
 const TrainingPlanRecalibrationInputSchema = z.object({
@@ -63,6 +71,12 @@ const TrainingPlanRecalibrationInputSchema = z.object({
     weightKg: z.number().optional().describe('Athlete weight (kg), from Intervals.icu.'),
   }).optional().describe('Current Intervals.icu training load and physiological reference values, if connected.'),
   coachContext: z.string().optional().describe('Structured Coach Memory context block (injuries, lifestyle, goals, remembered facts, kJ budget, internal load governor) — prefixed to the system prompt when present.'),
+  // Retour utilisateur : "l'agent devrait... récupérer les données de santé
+  // des dernières semaines... puis coacher l'athlète en cas de problème" —
+  // même bloc que trainingPlanGeneration (RecoveryBlockSchema), pour que la
+  // recalibration hebdomadaire juge aussi la trajectoire récente de
+  // récupération, pas seulement le volume réalisé vs cible.
+  recovery: RecoveryBlockSchema.describe('État de récupération ACTUEL (dernière nuit connue + tendances HRV/FC repos 7j vs 28j) — un signal de plus, à côté du volume réalisé, pour juger si la progression suivante reste soutenable.'),
 }).describe('Input for the training plan recalibration flow.');
 
 export type TrainingPlanRecalibrationInput = z.infer<typeof TrainingPlanRecalibrationInputSchema>;
@@ -137,6 +151,8 @@ export async function trainingPlanRecalibration(input: TrainingPlanRecalibration
     ].join('\n'));
   }
 
+  sections.push(formatRecoveryBlock(parsedInput.recovery, 'RÉCUPÉRATION RÉCENTE (tendances HRV/FC repos 7j vs 28j, sommeil, notes)'));
+
   const coachContextBlock = parsedInput.coachContext ? `${parsedInput.coachContext}\n\n` : '';
 
   const system = `${coachContextBlock}Tu es un coach cycliste expert en périodisation. Une semaine du plan de l'athlète vient de se
@@ -165,9 +181,20 @@ Règles impératives :
   "recovery" environ toutes les 3-4 semaines, les 1-2 dernières semaines avant l'objectif restent en "taper"
   avec un volume nettement réduit — ne supprime jamais le taper final même si tu ajustes le reste.
 - Si la FTP/le CTL sont fournis, utilise-les pour juger si un ajustement à la hausse reste réaliste.
+- Si RÉCUPÉRATION RÉCENTE (ci-dessus) montre une tendance HRV et/ou FC repos défavorable, un sommeil
+  dégradé, ou des notes récentes de maladie/courbatures élevées, traite-le comme un signal de prudence au
+  même titre que le TSB/le volume réalisé sous la cible — ne compense/n'accélère jamais la progression
+  suivante si ce signal est défavorable, et cite-le explicitement (le chiffre réel, pas juste "la
+  récupération est dégradée") dans "notes" de la semaine concernée et/ou dans warnings.
 - Si une semaine listée ci-dessus porte un volume musculation, préserve ce champ targetStrengthMinutes (ajusté
   à la baisse si tu réduis la semaine, jamais ajouté sur une semaine qui n'en avait pas). Si aucune semaine
   n'en porte, n'en ajoute jamais.
+- "notes" de CHAQUE semaine de adjustedWeeks doit toujours porter un court "pourquoi" (1 phrase), pas
+  seulement en cas de changement — si une semaine reste identique au plan initial, dis-le simplement
+  (ex. "Inchangée — la progression reste adaptée.") plutôt que de laisser le champ vide.
+- Honnêteté face aux données réelles : si le CTL fourni a visiblement baissé récemment, si le TSB est très
+  négatif, ou si RÉCUPÉRATION RÉCENTE montre une tendance défavorable, "summary" doit le dire explicitement
+  plutôt que de qualifier la trajectoire de "solide"/"sur la bonne voie" sans mentionner ce signal contraire.
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
 
 Réponds en français, avec UNIQUEMENT un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme
@@ -175,7 +202,7 @@ Réponds en français, avec UNIQUEMENT un objet JSON (pas de balises markdown, p
 la semaine qui vient) :
 {
   "adjustedWeeks": [
-    { "weekNumber": nombre, "phase": "base|build|peak|taper|recovery", "focus": "une phrase courte", "targetWeeklyMinutes": nombre, "notes": "optionnel", "targetStrengthMinutes": "nombre, seulement si la semaine en avait un ci-dessus" }
+    { "weekNumber": nombre, "phase": "base|build|peak|taper|recovery", "focus": "une phrase courte", "targetWeeklyMinutes": nombre, "notes": "un court pourquoi, presque toujours rempli", "targetStrengthMinutes": "nombre, seulement si la semaine en avait un ci-dessus" }
   ],
   "warnings": ["0 à 3 points d'attention courts, tableau vide si rien à signaler"],
   "strengths": ["1-4 points forts précis et sourcés sur la trajectoire actuelle"],

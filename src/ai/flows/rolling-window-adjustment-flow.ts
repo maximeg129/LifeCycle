@@ -32,6 +32,7 @@ import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { STRUCTURED_WORKOUT_SYNTAX } from './structured-workout-syntax';
 import { SESSION_TARGET_VOCABULARY_GUIDANCE } from './session-generation-guardrails';
+import { RecoveryBlockSchema, formatRecoveryBlock } from '@/ai/recovery-block';
 
 const RollingWindowCandidateSchema = z.object({
   weekNumber: z.number(),
@@ -73,16 +74,7 @@ const RollingWindowAdjustmentInputSchema = z.object({
     trainingLoad: z.number().optional(),
     intensityZone: z.object({ zone: z.number(), label: z.string() }).nullable().optional(),
   })).describe('Séances RÉELLEMENT réalisées les ~7 derniers jours, du plus ancien au plus récent.'),
-  recovery: z.object({
-    sleepHours: z.number().optional(),
-    sleepQuality: z.number().optional().describe('0-100'),
-    hrv: z.number().optional().describe('ms — dernière valeur brute, ne permet pas seule de juger une tendance.'),
-    hrvTrend: z.enum(['favorable', 'stable', 'defavorable']).nullable().optional().describe('Tendance réelle 7j vs 28j — jamais à deviner depuis la valeur brute.'),
-    restingHR: z.number().optional(),
-    restingHRTrend: z.enum(['favorable', 'stable', 'defavorable']).nullable().optional(),
-    readiness: z.number().optional().describe('0-100.'),
-    recoveryNotes: z.array(z.string()).optional().describe('Notes manuelles (maladie, courbatures, alcool) — voir règle dédiée.'),
-  }).optional().describe("État de récupération ACTUEL (dernière nuit connue + tendances) — le seul signal santé disponible ; il n'existe aucune donnée de récupération pour les jours FUTURS de la fenêtre, le raisonnement doit donc partir de l'état actuel et de la charge déjà accumulée, pas d'une récupération future devinée."),
+  recovery: RecoveryBlockSchema.describe("État de récupération ACTUEL (dernière nuit connue + tendances) — le seul signal santé disponible ; il n'existe aucune donnée de récupération pour les jours FUTURS de la fenêtre, le raisonnement doit donc partir de l'état actuel et de la charge déjà accumulée, pas d'une récupération future devinée."),
   weatherByDate: z.array(z.object({
     date: z.string(),
     temperatureCelsius: z.number(),
@@ -119,18 +111,6 @@ const RollingWindowAdjustmentOutputSchema = withCoachOutputContract({
 
 export type RollingWindowAdjustmentOutput = z.infer<typeof RollingWindowAdjustmentOutputSchema>;
 export type RollingWindowAdjustmentEntry = z.infer<typeof RollingWindowAdjustmentEntrySchema>;
-
-function formatRecoveryBlock(recovery: RollingWindowAdjustmentInput['recovery']): string {
-  if (!recovery) return 'RÉCUPÉRATION : non disponible (pas de wellness synchronisé/saisi).';
-  const lines = [
-    recovery.sleepHours != null ? `Sommeil : ${recovery.sleepHours}h${recovery.sleepQuality != null ? ` (qualité ${recovery.sleepQuality}/100)` : ''}` : null,
-    recovery.hrv != null ? `HRV : ${recovery.hrv}ms (tendance 7j/28j : ${recovery.hrvTrend ?? 'inconnue'})` : null,
-    recovery.restingHR != null ? `FC repos : ${recovery.restingHR}bpm (tendance : ${recovery.restingHRTrend ?? 'inconnue'})` : null,
-    recovery.readiness != null ? `Readiness : ${recovery.readiness}/100` : null,
-    ...(recovery.recoveryNotes ?? []).map((n) => `Note : ${n}`),
-  ].filter((l): l is string => !!l);
-  return lines.length > 0 ? `RÉCUPÉRATION ACTUELLE (dernière nuit connue) :\n${lines.map((l) => `- ${l}`).join('\n')}` : 'RÉCUPÉRATION : aucune donnée exploitable.';
-}
 
 export async function adjustRollingWindow(input: RollingWindowAdjustmentInput): Promise<FlowResult<RollingWindowAdjustmentOutput>> {
   try {

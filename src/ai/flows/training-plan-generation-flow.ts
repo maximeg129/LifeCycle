@@ -20,6 +20,7 @@ import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { STRENGTH_TRAINING_GUIDANCE } from './strength-training-guidance';
 import { QUALITY_FOCUS_LABELS } from '@/components/cycling/coach-memory-types';
+import { RecoveryBlockSchema, formatRecoveryBlock } from '@/ai/recovery-block';
 
 /**
  * UN objectif retenu pour ce plan — daté (course/cyclosportive/camp,
@@ -67,6 +68,19 @@ const TrainingPlanGenerationInputSchema = z.object({
   // formatTrainingHistoryForPrompt() (training-history-types.ts) font tout
   // le calcul côté client, ce flow ne fait que le lire.
   recentTrainingHistory: z.string().optional().describe('Résumé agrégé (volume, tendance, répartition par zone, RPE) des ~90 derniers jours de sorties réelles — absent si aucune activité Intervals.icu connectée.'),
+  // Retour utilisateur : "l'agent devrait aller chercher... la last
+  // training, including those of the current week" — isole explicitement
+  // "qu'ai-je fait depuis lundi" plutôt que de le laisser noyé dans
+  // l'agrégat 90j ci-dessus (currentWeekTrainingSummary(), training-
+  // history-types.ts — même calcul, fenêtre plus courte).
+  currentWeekTrainingHistory: z.string().optional().describe("Résumé des sorties déjà réalisées cette semaine (depuis lundi, jusqu'à aujourd'hui) — absent si aucune activité Intervals.icu connectée."),
+  // Retour utilisateur : "l'agent devrait aller chercher tous les points de
+  // données de santé des dernières semaines... quand il construit le plan."
+  // Même bloc (sommeil/HRV+tendance/FC repos+tendance/readiness/notes
+  // manuelles) déjà utilisé par l'ajustement quotidien de la fenêtre
+  // glissante (rolling-window-adjustment-flow.ts) — jamais une deuxième
+  // définition, voir ai/recovery-block.ts.
+  recovery: RecoveryBlockSchema.describe('Récupération récente (dernière nuit connue + tendances HRV/FC repos 7j vs 28j, sommeil, notes manuelles) — absent si aucune donnée wellness synchronisée/saisie.'),
 }).describe('Input for the training plan generation flow.');
 
 export type TrainingPlanGenerationInput = z.infer<typeof TrainingPlanGenerationInputSchema>;
@@ -118,7 +132,13 @@ const TrainingPlanGenerationOutputSchema = withCoachOutputContract({
     // mineur. mergePlanWeeks() gère déjà `null` correctement des deux
     // côtés (`if (c?.notes)`/`!= null`) — seul le parsing Zod en amont
     // bloquait.
-    notes: z.string().nullable().optional().describe('Optional short note — only when something specific needs flagging for that week. null/absent if nothing to flag.'),
+    // Retour utilisateur : "le plan devrait donner un overview... des
+    // semaines planifiées avec les whys." Redéfini pour TOUJOURS porter un
+    // court "pourquoi" — pas seulement un point d'alerte comme avant ce
+    // chantier — mais reste nullable/optional (jamais requis) : même
+    // discipline que planName (defaultPlanName prend le relais côté
+    // client si le modèle l'omet quand même, voir training-plan-types.ts).
+    notes: z.string().nullable().optional().describe("Un court 'pourquoi' pour cette semaine (1 phrase) — pourquoi ce volume/cette phase MAINTENANT, ancré dans les vraies données fournies (forme actuelle, récupération, historique récent, proximité d'un objectif). Pas seulement un point d'alerte comme avant : à remplir même pour une semaine qui suit simplement la progression classique. null/absent seulement si vraiment rien à dire de plus que le focus déjà donné."),
     targetStrengthMinutes: z.number().nullable().optional().describe('Target strength-training minutes for this week — ONLY when includeStrengthTraining is true (never invent this field otherwise). Should reduce/reach 0 in taper/peak phases close to the event — see STRENGTH_TRAINING_GUIDANCE. null/absent when not applicable.'),
   })).describe('Exactly weekCount entries, in order, week 1 first.'),
   warnings: z.array(z.string()).describe('0-3 short things the athlete should know about this plan (e.g. injury-driven adaptation, aggressive timeline). Empty array if nothing stands out.'),
@@ -181,6 +201,10 @@ export async function trainingPlanGeneration(input: TrainingPlanGenerationInput)
   if (parsedInput.recentTrainingHistory) {
     sections.push(`HISTORIQUE D'ENTRAÎNEMENT RÉCENT (résumé, voir principe dédié ci-dessous) :\n${parsedInput.recentTrainingHistory}`);
   }
+  if (parsedInput.currentWeekTrainingHistory) {
+    sections.push(`CETTE SEMAINE (depuis lundi) :\n${parsedInput.currentWeekTrainingHistory}`);
+  }
+  sections.push(formatRecoveryBlock(parsedInput.recovery, 'RÉCUPÉRATION RÉCENTE (tendances HRV/FC repos 7j vs 28j, sommeil, notes)'));
 
   const coachContextBlock = parsedInput.coachContext ? `${parsedInput.coachContext}\n\n` : '';
 
@@ -213,6 +237,13 @@ Principes de périodisation à respecter :
   (semaines recovery/taper, volontairement plus basses).
 - Si le gouverneur de charge interne est dégradé (🔴) ou le TSB très négatif, commence le plan par une ou
   deux semaines de charge réduite plutôt que d'attaquer fort immédiatement, et dis-le dans warnings.
+- Si RÉCUPÉRATION RÉCENTE (ci-dessus) montre une tendance HRV et/ou FC repos défavorable, un sommeil
+  dégradé, ou des notes récentes de maladie/courbatures élevées, traite-le comme un signal de prudence
+  au même titre que le gouverneur/TSB — même règle que ci-dessus (charge réduite en semaine 1) — et CITE
+  ce signal précis (pas juste "le gouverneur est dégradé") dans le "notes" de la semaine 1 et/ou dans
+  warnings, pour que l'athlète comprenne QUEL chiffre réel a motivé la prudence. À l'inverse, une
+  tendance favorable n'autorise jamais un démarrage plus agressif que ce que weeklyAvailableMinutes/
+  l'historique récent justifient déjà.
 - S'il y a une blessure active, adapte le contenu des premières semaines en conséquence et mentionne
   l'adaptation dans warnings.
 - Si le plan est très court (moins de 4 semaines), simplifie : pas de vraie phase "base", concentre-toi sur
@@ -245,9 +276,15 @@ Principes de périodisation à respecter :
   ${parsedInput.weekCount} avant de répondre — jamais une description qui ne colle pas au tableau
   "weeks" réellement renvoyé.
 - Honnêteté face aux données réelles : si le CTL fourni a visiblement baissé récemment, si le TSB est
-  très négatif, ou si le gouverneur de charge interne est dégradé, "summary" doit le dire explicitement
-  plutôt que de qualifier la progression de "réaliste"/"crédible" sans mentionner ce signal contraire —
-  jamais une évaluation positive qui contredit silencieusement les chiffres fournis.
+  très négatif, si le gouverneur de charge interne est dégradé, ou si RÉCUPÉRATION RÉCENTE montre une
+  tendance défavorable, "summary" doit le dire explicitement plutôt que de qualifier la progression de
+  "réaliste"/"crédible" sans mentionner ce signal contraire — jamais une évaluation positive qui
+  contredit silencieusement les chiffres fournis.
+- "notes" de CHAQUE semaine doit toujours porter un court "pourquoi" (1 phrase), pas seulement en cas
+  d'alerte — ancré dans les vraies données disponibles (CTL/ATL/TSB, RÉCUPÉRATION RÉCENTE, HISTORIQUE
+  D'ENTRAÎNEMENT RÉCENT/CETTE SEMAINE, proximité d'un objectif). Pour une semaine qui suit simplement la
+  progression classique base→build→peak→taper sans signal particulier, dis-le simplement (ex. "Montée
+  de volume progressive après la phase base.") plutôt que de laisser le champ vide.
 ${parsedInput.includeStrengthTraining ? `- ${STRENGTH_TRAINING_GUIDANCE}` : '- INCLURE_MUSCULATION=false (ou absent) : ne mets JAMAIS de champ targetStrengthMinutes sur aucune semaine.'}
 
 Réponds en français, avec UNIQUEMENT un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme
@@ -257,7 +294,7 @@ ${parsedInput.weekCount} éléments, dans l'ordre (semaine 1 en premier) :
 {
   "planName": "nom court du plan",
   "weeks": [
-    { "phase": "base|build|peak|taper|recovery", "focus": "une phrase courte", "targetWeeklyMinutes": nombre, "notes": "texte ou null"${parsedInput.includeStrengthTraining ? ', "targetStrengthMinutes": nombre ou null' : ''} }
+    { "phase": "base|build|peak|taper|recovery", "focus": "une phrase courte", "targetWeeklyMinutes": nombre, "notes": "un court pourquoi, presque toujours rempli"${parsedInput.includeStrengthTraining ? ', "targetStrengthMinutes": nombre ou null' : ''} }
   ],
   "warnings": ["0 à 3 points d'attention courts, tableau vide si rien à signaler"]
 }`;
