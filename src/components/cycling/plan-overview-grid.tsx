@@ -106,6 +106,12 @@ function WeekRow({ week, isSelected, isCurrent, onSelect, adherencePercent }: {
       <span className={cn('font-data text-xs', isCurrent ? 'font-semibold text-foreground' : 'text-subtle')}>S{week.weekNumber}</span>
       <div className="min-w-0">
         <p className={cn('text-sm truncate', isCurrent && 'font-semibold')}>{week.focus}</p>
+        {/* Le "pourquoi" de la semaine — retour utilisateur : "le plan
+            devrait donner un overview... des semaines planifiées avec les
+            whys." `notes` porte désormais toujours un court rationale
+            (prompt + defaultWeekRationale en repli, training-plan-types.ts)
+            — jamais affiché nulle part avant ce correctif. */}
+        {week.notes && <p className="text-xs text-subtle truncate">{week.notes}</p>}
         {!week.sampleSessions && (
           // Semaine pas encore générée (sampleSessions lazy) — badge de phase
           // plutôt qu'une barre vide sans contexte, voir ⚠️ en tête de fichier.

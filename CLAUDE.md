@@ -6137,6 +6137,89 @@ d'`ANTHROPIC_API_KEY`) — la garantie que la génération ne peut plus échouer
 assurée par construction (schéma relaxé + repli déterministe testés), mais la fréquence réelle de
 l'omission par le modèle reste à observer par l'utilisateur à la prochaine génération d'un plan.
 
+## Plan : données de santé/entraînement dans la génération+recalibration, "why" par semaine, bilan coach quotidien
+
+Retour utilisateur, verbatim : "I think it is important that when building the plan, the agent goes
+into Intervals,icu and pick up all the health data point for the last weeks as well as the last
+training, including those of the current week; then the plan should give an overview (that will
+adapt constantly) of the planned weeks with the whys. The agent should coach the user telling him if
+there are issues with his plan or current activities." Trois sous-demandes, chacune auditée avant
+code plutôt que supposée déjà couverte :
+
+**Audit** — l'historique d'entraînement 90 jours (`buildTrainingHistorySummary`, voir "Génération du
+plan : analyse de l'historique réel" plus haut) et la récupération (sommeil/HRV/FC repos/readiness)
+étaient DÉJÀ construits et utilisés, mais UNIQUEMENT par l'ajustement quotidien de la fenêtre
+glissante (`rolling-window-adjustment-flow.ts`, un plan déjà actif) — jamais injectés dans
+`trainingPlanGeneration` (la création du plan) ni `trainingPlanRecalibration` (le bilan hebdomadaire).
+"Including those of the current week" n'était pas couvert du tout (l'agrégat 90j noie la semaine en
+cours dans 3 mois de moyenne). Le "why" par semaine (`notes`) existait comme champ optionnel, mais
+n'était jamais rendu nulle part dans l'UI, et le modèle ne le remplissait que pour signaler une alerte
+— jamais systématiquement. Un bilan coach critique (`strengths`/`risks`) existait déjà via la
+recalibration, mais seulement une fois par semaine à la fin d'une semaine — jamais au quotidien.
+
+**Décision utilisateur, 3 questions (`AskUserQuestion`), option recommandée retenue à chaque fois** :
+(1) injecter le même bloc récupération détaillé dans la génération ET la recalibration hebdomadaire,
+plus isoler explicitement "la semaine en cours" ; (2) ajouter un bilan coach QUOTIDIEN (pas
+seulement hebdomadaire) ; (3) faire porter à CHAQUE semaine son propre court "why", affiché
+directement dans la grille d'ensemble du plan.
+
+**1. Un seul bloc récupération, partagé par les 3 flows** — `RecoveryBlockSchema`/
+`formatRecoveryBlock()` (`src/ai/recovery-block.ts`, nouveau fichier plain — pas `'use server'`, voir
+plus bas "Un fichier 'use server' ne peut exporter QUE des fonctions async") extrait du bloc qui
+vivait jusqu'ici UNIQUEMENT dans `rolling-window-adjustment-flow.ts` (dupliqué nulle part — le
+schéma ET la mise en texte sont désormais partagés par les 3 flows, seul `titleLine` varie selon ce
+que chaque flow regarde réellement). `buildRecoveryContext()` (`src/components/cycling/recovery-
+context.ts`) assemble ce bloc depuis `useLifestyleData()` (`.latest`/`.readiness`) et
+`useGovernor()` (`.signals.hrvTrend`/`.signals.restingHR`, déjà le calcul de tendance 7j vs 28j du
+gouverneur de charge interne — `windowedTrendSignal`, jamais un deuxième algorithme) — un seul point
+d'assemblage, réutilisé par `generate()`/l'effet d'ajustement quotidien (`use-training-plan.ts`) ET
+`runRecalibration()` (`use-recalibrate-plan.ts`), aucun nouveau fetch Firestore/Intervals.icu nulle
+part (les deux hooks sources étaient déjà instanciés par tous les appelants).
+
+**2. "Y compris celles de la semaine en cours"** — `currentWeekTrainingSummary()`/
+`formatCurrentWeekForPrompt()` (`training-history-types.ts`) réutilisent EXACTEMENT
+`buildTrainingHistorySummary()` (90j) avec une fenêtre plus courte (`mondayOf(todayIso)` jusqu'à
+aujourd'hui, même convention que `buildPlanWeekSkeleton`) — même fonction, jamais un deuxième
+calcul, juste une fenêtre différente. Passé à `trainingPlanGeneration` comme
+`currentWeekTrainingHistory`, à côté de `recentTrainingHistory` (90j) déjà en place — zéro fetch
+supplémentaire (`recentHistoryActivities` était déjà chargé pour l'agrégat 90j).
+
+**3. "notes" de CHAQUE semaine devient obligatoire en pratique, pas seulement en cas d'alerte** —
+`training-plan-generation-flow.ts`/`training-plan-recalibration-flow.ts` : la description du champ
+`notes` et une nouvelle règle de prompt explicite demandent désormais un court "pourquoi" (1 phrase)
+pour TOUTE semaine, ancré dans les vraies données (CTL/ATL/TSB, récupération, historique récent,
+proximité d'un objectif) — y compris pour une semaine qui suit simplement la progression classique
+("Montée de volume progressive après la phase base."), pas seulement un point d'alerte comme avant.
+Gabarit JSON mis à jour en conséquence. **Une règle de prompt seule n'est jamais une garantie** (même
+discipline que `defaultPlanName`/`flagFtpTestWeek` ailleurs dans ce fichier) : `defaultWeekRationale
+(phase, targetWeeklyMinutes)` (`training-plan-types.ts`, pur/testé — "Semaine {phase} — volume visé :
+{heures}h.") est appliqué côté client à toute semaine qui ressortirait quand même sans `notes`, dans
+`generate()` (`use-training-plan.ts`) ET `runRecalibration()` (`use-recalibrate-plan.ts`). Affiché
+directement dans `PlanOverviewGrid`/`WeekRow` (`plan-overview-grid.tsx`), sous le focus de chaque
+ligne — jamais rendu nulle part avant ce correctif malgré le champ existant depuis longtemps.
+
+**4. Bilan coach quotidien — zéro appel IA supplémentaire** — "The agent should coach the user
+telling him if there are issues with his plan or current activities." Plutôt qu'un deuxième appel IA
+juste pour ce texte, `rollingWindowAdjustment` (l'ajustement quotidien de la fenêtre glissante,
+`withCoachOutputContract`) produit déjà `verdict`/`summary`/`recommendation` pour expliquer SON
+propre ajustement — ce contrat de sortie EST exactement ce qu'il faut pour un bilan quotidien.
+`TrainingPlanDoc.dailyCoachNote?: {date, verdict, summary, recommendation}` (nouveau champ) est posé
+par le MÊME appel, dans les DEUX branches de succès (`"changed: false"` partout ET "des séances ont
+changé") — jamais sur `result.ok === false`, jamais quand `candidates.length === 0` (aucun appel IA
+n'a eu lieu ce jour-là, rien à en tirer). `DailyCoachNoteCard` (nouveau composant, même vocabulaire
+visuel que "Journal du plan" pour le badge de verdict — destructive si "block", ambre si "warn",
+rien si "ok") affiché sur `training-plan-tab.tsx` juste après l'en-tête, uniquement si
+`dailyCoachNote.date === aujourd'hui` (jamais un bilan d'hier affiché comme s'il parlait
+d'aujourd'hui).
+
+Tests (`recovery-block.test.ts`, nouveau, 6 tests pour `formatRecoveryBlock` ; `training-plan-
+types.test.ts`, 2 nouveaux pour `defaultWeekRationale`) — 1182/1182 au total, tsc/eslint/build
+clean. Comme pour tous les correctifs de prompt de ce fichier, les règles 1-3 (contenu réel du bloc
+récupération/historique/notes générées par le modèle) restent invérifiables en conditions réelles
+dans ce sandbox (pas d'`ANTHROPIC_API_KEY`) — seuls `defaultWeekRationale`/le bilan coach quotidien
+(dérivé mécaniquement d'un contrat de sortie déjà produit, jamais du texte libre à deviner) sont
+garantis par construction ; à confirmer par l'utilisateur à la prochaine génération réelle d'un plan.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

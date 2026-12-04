@@ -24,11 +24,13 @@ import { errorEmitter } from '@/firebase/error-emitter'
 import { FirestorePermissionError } from '@/firebase/errors'
 import { buildCoachContext } from './coach-context'
 import { trainingPlanRecalibration } from '@/ai/flows/training-plan-recalibration-flow'
-import { weekNeedsRecalibration, computeActualWeeklyMinutes, diffPlanWeeks, applyRecalibration, type PlanWeek, type PlanWeekChange } from './training-plan-types'
+import { weekNeedsRecalibration, computeActualWeeklyMinutes, diffPlanWeeks, applyRecalibration, defaultWeekRationale, type PlanWeek, type PlanWeekChange } from './training-plan-types'
 import type { useCoachMemory } from './use-coach-memory'
 import type { useKJBudget } from './use-kj-budget'
 import type { useGovernor } from './use-governor'
 import type { useAthlete } from '@/hooks/use-intervals'
+import type { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
+import { buildRecoveryContext } from './recovery-context'
 import type { CriticalPowerModel } from '@/domain/cycling/metrics/criticalPower'
 import type { CoachReason } from '@/ai/coach/outputContract'
 
@@ -74,6 +76,8 @@ interface RecalibratePlanDeps {
   enduranceIndex: number | null
   criticalPowerModel: CriticalPowerModel | null
   athlete: ReturnType<typeof useAthlete>
+  /** Récupération récente (sommeil/HRV/FC repos+tendances/readiness) — retour utilisateur : "l'agent devrait... coacher l'athlète en cas de problème", même bloc que la génération du plan (buildRecoveryContext). */
+  lifestyle: ReturnType<typeof useLifestyleData>
   /**
    * `false` désactive le déclenchement AUTOMATIQUE à l'ouverture
    * (weekNeedsRecalibration, silencieux) — use-coach-chat.ts l'utilise
@@ -87,7 +91,7 @@ interface RecalibratePlanDeps {
 }
 
 export function useRecalibratePlan(deps: RecalibratePlanDeps) {
-  const { user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, autoTrigger = true } = deps
+  const { user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, lifestyle, autoTrigger = true } = deps
   const { toast } = useToast()
   const recalibratingRef = useRef(false)
   // Reflète recalibratingRef pour l'UI (le ref seul ne déclenche pas de
@@ -152,6 +156,11 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
           weightKg: athlete.data.weight,
         } : undefined,
         coachContext,
+        // Retour utilisateur : "l'agent devrait aller chercher les données
+        // de santé des dernières semaines... puis coacher l'athlète en cas
+        // de problème" — même bloc que la génération du plan
+        // (buildRecoveryContext, recovery-context.ts), un seul calcul.
+        recovery: buildRecoveryContext(lifestyle.latest, governor.signals.hrvTrend, governor.signals.restingHR, lifestyle.readiness),
       })
       // Échec silencieux — pas de toast quand c'est l'automatique qui a
       // déclenché : ce n'est pas une action que l'athlète a demandée. Un
@@ -162,9 +171,20 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
         return
       }
       const output = result.data
+      // Même repli déterministe que generate() (use-training-plan.ts) — le
+      // prompt demande déjà un "pourquoi" pour CHAQUE semaine, mais une
+      // instruction de prompt seule n'est jamais une garantie.
+      const adjustedWeeks = output.adjustedWeeks.map((w) => ({
+        ...w,
+        notes: w.notes || defaultWeekRationale(w.phase, w.targetWeeklyMinutes),
+        // null → undefined — même conversion que use-generate-week-sessions.ts
+        // pour ce même champ, désormais nullable côté schéma (voir le
+        // commentaire sur PlanWeekContentSchema.targetStrengthMinutes).
+        targetStrengthMinutes: w.targetStrengthMinutes ?? undefined,
+      }))
 
-      const changes = diffPlanWeeks(plan.weeks, output.adjustedWeeks)
-      const updatedWeeks = applyRecalibration(plan.weeks, output.adjustedWeeks)
+      const changes = diffPlanWeeks(plan.weeks, adjustedWeeks)
+      const updatedWeeks = applyRecalibration(plan.weeks, adjustedWeeks)
       const entry: PlanRecalibrationEntry = {
         date: todayId,
         throughWeekNumber,
@@ -191,7 +211,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       recalibratingRef.current = false
       setIsRecalibrating(false)
     }
-  }, [user, db, planActivities.data, todayId, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data])
+  }, [user, db, planActivities.data, todayId, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, governor.signals.hrvTrend, governor.signals.restingHR, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, lifestyle.latest, lifestyle.readiness])
 
   useEffect(() => {
     if (!autoTrigger) return

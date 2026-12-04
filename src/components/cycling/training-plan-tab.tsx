@@ -11,6 +11,7 @@ import { PlanNextSessionsList } from './plan-next-sessions-list'
 import { DailyWorkoutTab } from './daily-workout-tab'
 import { PendingFeedbackBanner } from '@/components/coach/pending-feedback-banner'
 import { TodayGreeting } from './today-greeting'
+import { DailyCoachNoteCard } from './daily-coach-note-card'
 
 // ── Contexte plan sur Aujourd'hui (malgré le nom du fichier/de la
 // fonction, conservés pour ne pas re-churner tous les imports/commentaires
@@ -103,6 +104,10 @@ export function TrainingPlanTab() {
   return (
     <div className="space-y-6">
       {header}
+
+      {activePlan?.dailyCoachNote && activePlan.dailyCoachNote.date === today && (
+        <DailyCoachNoteCard note={activePlan.dailyCoachNote} />
+      )}
 
       <DailyWorkoutTab />
 
