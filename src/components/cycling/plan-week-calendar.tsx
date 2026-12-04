@@ -15,7 +15,7 @@
 import { useMemo, useState } from 'react'
 import { addDays, format } from 'date-fns'
 import { fr } from 'date-fns/locale'
-import { Dumbbell, Wand2, Loader2, CheckCircle2, XCircle } from 'lucide-react'
+import { Dumbbell, Wand2, Loader2, CheckCircle2, XCircle, Flag } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -130,22 +130,32 @@ export function PlanWeekCalendar({ week, isGenerating, sendingSessionKey, canSen
                     key={i}
                     className={cn(
                       'rounded-md px-1.5 py-1 space-y-1',
-                      completion.status === 'missed' && 'opacity-60'
+                      completion.status === 'missed' && 'opacity-60',
+                      // Retour utilisateur : "tu dois clairement noter les
+                      // jours de courses/camp" — traitement à part, jamais
+                      // une couleur de zone (session.isGoalDay peut n'avoir
+                      // aucun script structuré, donc aucune zone réelle).
+                      session.isGoalDay && 'ring-1 ring-primary/50'
                     )}
-                    style={session.sessionKind === 'strength' ? undefined : { backgroundColor: zone ? `${zone.color}26` : 'hsl(var(--muted))' }}
+                    style={
+                      session.isGoalDay || session.sessionKind === 'strength'
+                        ? undefined
+                        : { backgroundColor: zone ? `${zone.color}26` : 'hsl(var(--muted))' }
+                    }
                   >
                     <span
                       className={cn(
                         'flex items-center gap-1 text-xs font-medium leading-tight',
-                        session.sessionKind === 'strength' && 'text-primary bg-primary/10 rounded px-1 py-0.5 -mx-1'
+                        session.isGoalDay ? 'text-primary bg-primary/10 rounded px-1 py-0.5 -mx-1' : session.sessionKind === 'strength' && 'text-primary bg-primary/10 rounded px-1 py-0.5 -mx-1'
                       )}
-                      style={session.sessionKind === 'strength' ? undefined : { color: zone?.color }}
+                      style={session.isGoalDay || session.sessionKind === 'strength' ? undefined : { color: zone?.color }}
                     >
                       {/* Retour utilisateur : "on ne sait pas si la séance est
                           effectuée ou pas effectuée ou si elle a été loupée" —
                           la pastille de couleur seule ne le disait pas à ce
                           niveau compact ; icône explicite en plus du
                           traitement opacité/barré déjà en place. */}
+                      {session.isGoalDay && <Flag className="w-2.5 h-2.5 shrink-0" />}
                       {completion.status === 'done' && <CheckCircle2 className="w-2.5 h-2.5 shrink-0 text-primary" />}
                       {completion.status === 'missed' && <XCircle className="w-2.5 h-2.5 shrink-0 text-destructive" />}
                       {session.sessionKind === 'strength' && <Dumbbell className="w-2.5 h-2.5 shrink-0" />}

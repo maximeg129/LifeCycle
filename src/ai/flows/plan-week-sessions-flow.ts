@@ -33,6 +33,25 @@ const PlanWeekSessionsInputSchema = z.object({
   sportType: z.string().optional().describe('Preferred Intervals.icu sport type (e.g. "Ride"). Defaults to "Ride".'),
   targetStrengthMinutes: z.number().optional().describe('This week\'s target strength-training volume, from the plan (PlanWeek.targetStrengthMinutes) — present ONLY when the athlete requested musculation for this plan. When present, ALSO generate 1-3 strength sessions (sessionKind "strength") summing close to this, in ADDITION to the cycling sessions (never counted toward targetWeeklyMinutes). When absent, NEVER produce a strength session.'),
   recentStrengthPatterns: z.array(z.array(MovementPatternEnum)).optional().describe('Movement patterns of the ~2 most recently logged strength sessions, oldest first — for the S05 hip-hinge recency rule (see STRENGTH_SESSION_VALIDATION_GUIDANCE). Empty/absent if no history.'),
+  // Retour utilisateur : "tu dois avoir le pic le 14 mars avec si possible
+  // meme une proposition de rythme / duree / effort... tu dois clairement
+  // noter les jours de courses/camp." Le jour exact (anchorDate) est TOUJOURS
+  // déterminé côté client (goalDaysWithinWeek, jamais par l'IA) — ce champ ne
+  // sert qu'à demander une PROPOSITION de rythme/effort pour cette échéance
+  // précise, fondée sur les vraies infos disponibles (distance/dénivelé/
+  // recherche IA du lien, voir CoachGoal) ; la date réelle de la séance
+  // produite est réécrite déterministiquement après coup
+  // (use-generate-week-sessions.ts), jamais celle que le modèle choisirait.
+  goalDays: z.array(z.object({
+    eventName: z.string(),
+    kindLabel: z.string().describe('"Course"/"Cyclosportive"/"Camp d\'entraînement" — déjà résolu côté client.'),
+    distanceKm: z.number().optional(),
+    elevationM: z.number().optional(),
+    researchProfile: z.string().optional().describe("Profil du parcours (terrain, dénivelé, altitude) si connu via la recherche IA du lien de l'objectif."),
+    researchDifficulty: z.string().optional().describe("Principales difficultés de l'épreuve, si connues."),
+    researchTrainingDemands: z.string().optional().describe("Ce que l'épreuve demande comme capacités à l'entraînement, si analysé."),
+    researchFinishDefinition: z.string().optional().describe('Ce que signifie terminer/réussir cette épreuve, si connu.'),
+  })).optional().describe("Objectif(s) daté(s) dont le jour J tombe dans CETTE semaine — vide/absent si aucun. Pour CHAQUE entrée, produis EXACTEMENT UNE séance supplémentaire avec isGoalDay=true, dans le MÊME ORDRE que cette liste."),
   training: z.object({
     ctl: z.number().optional(),
     atl: z.number().optional(),
@@ -48,6 +67,7 @@ export type PlanWeekSessionsInput = z.infer<typeof PlanWeekSessionsInputSchema>;
 
 const PlanWeekSessionSchema = z.object({
   sessionKind: z.enum(['cycling', 'strength']).describe('"cycling" for a bike session (structuredWorkout/fueling apply), "strength" for a musculation session (strengthExercises applies instead) — see targetStrengthMinutes in the input.'),
+  isGoalDay: z.boolean().optional().describe("true UNIQUEMENT pour la séance représentant le jour J d'une des entrées de l'input goalDays — jamais pour une séance d'entraînement normale, absent/false sinon."),
   title: z.string().describe('Short session name, e.g. "Endurance 90min" or "Force bas du corps".'),
   sportType: z.string().describe('Intervals.icu sport type — "Ride" (or similar) for cycling, "WeightTraining" for strength.'),
   durationMinutes: z.number().describe('Total planned duration including warmup/cooldown.'),
@@ -67,7 +87,7 @@ const PlanWeekSessionSchema = z.object({
 });
 
 const PlanWeekSessionsOutputSchema = withCoachOutputContract({
-  sessions: z.array(PlanWeekSessionSchema).describe('2 to 5 cycling example sessions (sessionKind "cycling"), varied in type, whose durationMinutes sum to approximately targetWeeklyMinutes (±20%) — PLUS 1-3 strength sessions (sessionKind "strength") ONLY when targetStrengthMinutes was provided in the input.'),
+  sessions: z.array(PlanWeekSessionSchema).describe('2 to 5 cycling example sessions (sessionKind "cycling"), varied in type, whose durationMinutes sum to approximately targetWeeklyMinutes (±20%) — PLUS 1-3 strength sessions (sessionKind "strength") ONLY when targetStrengthMinutes was provided in the input — PLUS exactly one isGoalDay session per entry in goalDays, if any (own budget, never counted toward targetWeeklyMinutes).'),
 }).describe('Output of the plan week sample sessions flow.');
 
 export type PlanWeekSessionsOutput = z.infer<typeof PlanWeekSessionsOutputSchema>;
@@ -103,6 +123,29 @@ export async function planWeekSessions(input: PlanWeekSessionsInput): Promise<Fl
     );
   }
 
+  const goalDays = parsedInput.goalDays ?? [];
+  if (goalDays.length > 0) {
+    sections.push(
+      [
+        "OBJECTIF(S) DONT LE JOUR J TOMBE DANS CETTE SEMAINE (voir règle dédiée ci-dessous) :",
+        ...goalDays.map((g, i) => {
+          const measures = [
+            g.distanceKm != null ? `${g.distanceKm} km` : null,
+            g.elevationM != null ? `${g.elevationM} m D+` : null,
+          ].filter((v): v is string => v != null);
+          const details = [
+            measures.length > 0 ? `[${measures.join(', ')}]` : null,
+            g.researchProfile ? `Profil : ${g.researchProfile}` : null,
+            g.researchDifficulty ? `Difficultés : ${g.researchDifficulty}` : null,
+            g.researchTrainingDemands ? `Exigences : ${g.researchTrainingDemands}` : null,
+            g.researchFinishDefinition ? `Réussir : ${g.researchFinishDefinition}` : null,
+          ].filter((v): v is string => v != null);
+          return `${i + 1}. ${g.eventName} (${g.kindLabel})${details.length > 0 ? ` — ${details.join(' ; ')}` : ' — aucune information détaillée disponible'}`;
+        }),
+      ].join('\n')
+    );
+  }
+
   if (parsedInput.training) {
     const t = parsedInput.training;
     sections.push([
@@ -125,9 +168,10 @@ du moment — c'est la recommandation du coach pour "à quoi ressemblerait une s
 l'athlète pourra ensuite envoyer sur Intervals.icu s'il peut vraiment la faire tel quel.
 
 Règles impératives :
-- La somme des durationMinutes des séances "cycling" (uniquement) doit être proche de VOLUME CIBLE DE LA
-  SEMAINE (±20% maximum) — les séances "strength" ont leur propre budget (targetStrengthMinutes ci-dessus,
-  jamais mélangé au calcul du volume vélo).
+- La somme des durationMinutes des séances "cycling" NORMALES (hors isGoalDay) doit être proche de VOLUME
+  CIBLE DE LA SEMAINE (±20% maximum) — les séances "strength" ont leur propre budget (targetStrengthMinutes
+  ci-dessus) et les séances "isGoalDay" (voir règle dédiée plus bas) ont elles aussi leur propre budget,
+  jamais mélangés au calcul du volume vélo normal.
 - Varie le type de séance (pas 3x la même chose) — un mélange cohérent avec la phase (voir guidance
   ci-dessus) : par exemple en phase base, 2-3 sorties d'endurance de durées différentes plutôt qu'une
   seule très longue ; en phase build/peak, mélange une séance d'intensité avec des séances d'endurance
@@ -140,6 +184,7 @@ Règles impératives :
 - ${SESSION_TARGET_VOCABULARY_GUIDANCE}
 - ${NO_WEEKDAY_IN_SESSION_TEXT_GUIDANCE}
 - N'invente pas de données manquantes — travaille avec ce qui est fourni.
+${goalDays.length > 0 ? `- JOUR DE L'OBJECTIF : pour CHAQUE entrée listée dans "OBJECTIF(S) DONT LE JOUR J TOMBE DANS CETTE SEMAINE", produis EXACTEMENT UNE séance supplémentaire avec "isGoalDay": true, dans le MÊME ORDRE que cette liste — c'est le jour de la course/du camp lui-même, PAS une séance d'entraînement normale. Propose un rythme/une durée/un effort réaliste pour CETTE épreuve précise, fondé UNIQUEMENT sur les informations réelles listées (distance/dénivelé/profil/difficulté/exigences) — si une information manque, dis-le honnêtement dans le rationale ("durée estimée non disponible faute de distance connue") plutôt que d'inventer un chiffre à l'aveugle. durationMinutes de CES séances ne compte PAS dans le volume cible de la semaine (budget séparé, comme la musculation). Ne mets JAMAIS "isGoalDay": true sur une autre séance.` : ''}
 - Chaque séance a un "sessionKind" ("cycling" ou "strength") : une séance "cycling" porte structuredWorkout et
   fueling (jamais strengthExercises) ; une séance "strength" porte strengthExercises (jamais structuredWorkout
   ni fueling — l'alimentation à l'effort ne s'applique pas à une séance de musculation).
@@ -168,7 +213,17 @@ en une phrase, "recommendation" indique quelle séance prioriser si le temps man
         "hydrationNote": "rappel court ou null",
         "rationale": "1-2 phrases ancrées sur la durée/intensité réelles de cette séance"
       }
-    }${parsedInput.targetStrengthMinutes != null ? `,
+    }${goalDays.length > 0 ? `,
+    {
+      "sessionKind": "cycling",
+      "isGoalDay": true,
+      "title": "nom de l'épreuve, ex. Marmotte 2026",
+      "sportType": "Ride",
+      "durationMinutes": nombre (estimation honnête, ou une valeur basse si non estimable),
+      "intensityLabel": "ex. Course",
+      "rationale": "proposition de rythme/effort fondée sur les infos réelles fournies, ou dis honnêtement que l'estimation n'est pas possible",
+      "structuredWorkout": "optionnel — un repère de rythme par segment si le profil le permet, sinon omis"
+    }` : ''}${parsedInput.targetStrengthMinutes != null ? `,
     {
       "sessionKind": "strength",
       "title": "nom court de la séance",

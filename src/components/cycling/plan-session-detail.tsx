@@ -15,7 +15,7 @@ import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Loader2, Send, Apple, Dumbbell, PlayCircle, CheckCircle2, XCircle, ShieldAlert, CalendarClock, ExternalLink, Sparkles, Home, Bike, Plus } from 'lucide-react'
+import { Loader2, Send, Apple, Dumbbell, PlayCircle, CheckCircle2, XCircle, ShieldAlert, CalendarClock, ExternalLink, Sparkles, Home, Bike, Plus, Flag } from 'lucide-react'
 import { addDays, format } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import { cn } from '@/lib/utils'
@@ -75,10 +75,26 @@ export function PlanSessionDetail({ session, index, week, completion, today, isS
   )
 
   return (
-    <div className="rounded-xl border border-border bg-card/60 p-3 space-y-2">
+    <div
+      className={cn(
+        'rounded-xl border p-3 space-y-2',
+        // Retour utilisateur : "tu dois clairement noter les jours de
+        // courses/camp" — traitement visuellement distinct du jour de
+        // l'objectif (jamais confondu avec une séance d'entraînement
+        // normale), posé déterministiquement (session.isGoalDay, voir
+        // training-plan-types.ts) donc vrai même si l'IA n'a produit aucune
+        // proposition de rythme pour ce jour (buildGoalDayFallbackSession).
+        session.isGoalDay ? 'border-primary/40 bg-primary/5' : 'border-border bg-card/60'
+      )}
+    >
       <div className="flex items-start justify-between gap-2 flex-wrap">
         <div>
           <div className="flex items-center gap-1.5 flex-wrap">
+            {session.isGoalDay && (
+              <Badge className="text-xs gap-1 bg-primary text-primary-foreground hover:bg-primary">
+                <Flag className="w-3 h-3" /> Jour J{session.goalEventName ? ` — ${session.goalEventName}` : ''}
+              </Badge>
+            )}
             {session.date && (
               <Badge variant="secondary" className="text-xs capitalize">
                 {format(new Date(`${session.date}T00:00:00`), 'EEEE d MMM', { locale: fr })}
@@ -135,7 +151,13 @@ export function PlanSessionDetail({ session, index, week, completion, today, isS
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <Badge variant="outline" className="text-xs">{session.intensityLabel}</Badge>
-          <span className="text-xs text-muted-foreground whitespace-nowrap">{session.durationMinutes} min</span>
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            {/* Retour utilisateur : "jamais un chiffre inventé" — 0 min est un
+                sentinel explicite posé par buildGoalDayFallbackSession quand
+                aucune proposition de durée n'est disponible pour cette
+                édition, jamais une vraie durée de 0 minute. */}
+            {session.isGoalDay && session.durationMinutes === 0 ? 'Durée non estimée' : `${session.durationMinutes} min`}
+          </span>
         </div>
       </div>
       {(!session.sessionKind || session.sessionKind === 'cycling') && (

@@ -14,7 +14,7 @@ import type { PlanWeekSession } from '@/ai/flows/plan-week-sessions-flow'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import type { StrengthSessionValidationSummary } from '@/domain/cycling/validation/strengthSessionValidator'
 import type { RollingWindowAdjustmentEntry } from '@/ai/flows/rolling-window-adjustment-flow'
-import { resolvedGoalKind, goalAnchorDate, type CoachGoal, type GoalKind, type QualityFocus } from './coach-memory-types'
+import { resolvedGoalKind, goalAnchorDate, GOAL_KIND_LABELS, type CoachGoal, type GoalKind, type QualityFocus } from './coach-memory-types'
 
 export type PlanPhase = 'base' | 'build' | 'peak' | 'taper' | 'recovery'
 
@@ -66,6 +66,17 @@ export type PlanWeekSessionWithValidation = PlanWeekSession & {
    * l'ancien sélecteur de date libre par séance.
    */
   date?: string
+  /**
+   * Retour utilisateur : "tu dois clairement noter les jours de courses/
+   * camp" — posé DÉTERMINISTIQUEMENT (jamais par l'IA, voir
+   * goalDaysWithinWeek()/buildGoalDayFallbackSession() ci-dessous) sur la
+   * séance qui représente le jour J d'un objectif daté, pour qu'elle reste
+   * toujours identifiable dans l'UI même si le modèle n'a pas produit de
+   * contenu enrichi pour ce jour.
+   */
+  isGoalDay?: boolean
+  /** Nom de l'objectif représenté — présent seulement quand isGoalDay est vrai. */
+  goalEventName?: string
 }
 
 const MIN_WEEKLY_MINUTES = 60
@@ -299,10 +310,42 @@ export function distributeWeekdayOffsets(sessionCount: number): number[] {
   return offsets
 }
 
-/** Attache une date (yyyy-MM-dd) à chaque séance type d'une semaine, via distributeWeekdayOffsets — appelé une seule fois à la génération (use-training-plan.ts, generateWeekSessions), jamais retouché automatiquement ensuite. */
-export function assignSessionDates(week: PlanWeekSkeleton, sessions: PlanWeekSessionWithValidation[]): PlanWeekSessionWithValidation[] {
-  const offsets = distributeWeekdayOffsets(sessions.length)
+/**
+ * Même répartition que distributeWeekdayOffsets, mais seulement sur les
+ * jours listés — jamais un jour RÉSERVÉ (voir goalDaysWithinWeek, utilisé
+ * pour ne jamais placer une séance normale sur le jour J d'un objectif
+ * daté). Jamais 0 jour disponible : si tous les jours de la semaine sont
+ * réservés (cas dégénéré, ne devrait jamais arriver pour un simple jour de
+ * course), retombe sur distributeWeekdayOffsets complet plutôt que de
+ * refuser un placement — cette app ne bloque jamais une séance.
+ */
+function distributeOverAvailableDays(sessionCount: number, availableDayIndices: number[]): number[] {
+  if (availableDayIndices.length === 0) return distributeWeekdayOffsets(sessionCount)
+  const n = availableDayIndices.length
+  return Array.from({ length: sessionCount }, (_, i) => {
+    const raw = ((i + 0.5) * n) / sessionCount
+    return availableDayIndices[Math.min(n - 1, Math.floor(raw))]
+  })
+}
+
+/**
+ * Attache une date (yyyy-MM-dd) à chaque séance type d'une semaine, via
+ * distributeWeekdayOffsets — appelé une seule fois à la génération
+ * (use-training-plan.ts, generateWeekSessions), jamais retouché
+ * automatiquement ensuite. `reservedDates` (vide par défaut, rétrocompatible)
+ * exclut les jours déjà occupés par un objectif daté (voir
+ * goalDaysWithinWeek) — jamais une séance normale placée par-dessus.
+ */
+export function assignSessionDates(
+  week: PlanWeekSkeleton,
+  sessions: PlanWeekSessionWithValidation[],
+  reservedDates: Set<string> = new Set()
+): PlanWeekSessionWithValidation[] {
   const weekStart = new Date(`${week.startDate}T00:00:00`)
+  const availableDayIndices = [0, 1, 2, 3, 4, 5, 6].filter(
+    (d) => !reservedDates.has(format(addDays(weekStart, d), 'yyyy-MM-dd'))
+  )
+  const offsets = distributeOverAvailableDays(sessions.length, availableDayIndices)
   return sessions.map((s, i) => ({ ...s, date: format(addDays(weekStart, offsets[i]), 'yyyy-MM-dd') }))
 }
 
@@ -337,10 +380,19 @@ export type WeekdayAvailabilityMinutes = [number, number, number, number, number
 export function assignSessionDatesByAvailability(
   week: PlanWeekSkeleton,
   sessions: PlanWeekSessionWithValidation[],
-  weekdayAvailability: WeekdayAvailabilityMinutes
+  weekdayAvailability: WeekdayAvailabilityMinutes,
+  /** Mêmes jours réservés qu'assignSessionDates ci-dessus (voir goalDaysWithinWeek) — vide par défaut, rétrocompatible. */
+  reservedDates: Set<string> = new Set()
 ): PlanWeekSessionWithValidation[] {
   const remaining = [...weekdayAvailability]
   const weekStart = new Date(`${week.startDate}T00:00:00`)
+  const reservedOffsets = new Set(
+    [0, 1, 2, 3, 4, 5, 6].filter((d) => reservedDates.has(format(addDays(weekStart, d), 'yyyy-MM-dd')))
+  )
+  // Jamais 0 jour disponible — si tous les jours de la semaine sont
+  // réservés (dégénéré), ignore la réservation plutôt que de refuser un
+  // placement.
+  const ignoreReservation = reservedOffsets.size >= 7
 
   // Plus grosse séance d'abord — heuristique de bin-packing classique,
   // meilleure répartition globale que l'ordre d'arrivée.
@@ -348,12 +400,14 @@ export function assignSessionDatesByAvailability(
 
   const dayIndexBySessionIndex = new Map<number, number>()
   for (const sessionIndex of order) {
-    let bestDay = 0
-    for (let day = 1; day < 7; day++) {
-      if (remaining[day] > remaining[bestDay]) bestDay = day
+    let bestDay = -1
+    for (let day = 0; day < 7; day++) {
+      if (!ignoreReservation && reservedOffsets.has(day)) continue
+      if (bestDay === -1 || remaining[day] > remaining[bestDay]) bestDay = day
     }
-    dayIndexBySessionIndex.set(sessionIndex, bestDay)
-    remaining[bestDay] -= sessions[sessionIndex].durationMinutes
+    const chosenDay = bestDay === -1 ? 0 : bestDay
+    dayIndexBySessionIndex.set(sessionIndex, chosenDay)
+    remaining[chosenDay] -= sessions[sessionIndex].durationMinutes
   }
 
   return sessions.map((s, i) => ({
@@ -1428,6 +1482,74 @@ export interface PlanGoalForTapering {
   anchorDate: string
 }
 
+// ── Jour de l'objectif, clairement marqué dans le plan ───────────────────
+//
+// Retour utilisateur : "si il y a une course specifique... tu dois avoir
+// le pic le 14 mars avec si possible meme une proposition de rythme /
+// duree / effort... tu dois clairement noter les jours de courses/camp."
+// Portée consciemment limitée à la date d'ANCRAGE d'un objectif
+// (anchorDate — le jour même pour une course/cyclosportive, le jour de
+// DÉBUT pour un camp) : générer un contenu jour par jour pour toute la
+// durée d'un camp multi-jours est un chantier à part (hors scope ici, pas
+// construit) — le premier jour d'un camp reste malgré tout clairement
+// marqué, ce qui couvre déjà le cas dominant de la demande (un jour de
+// course précis).
+
+/**
+ * Un objectif daté, avec les informations réelles disponibles pour nourrir
+ * une proposition de rythme/effort pour le jour lui-même (voir
+ * buildGoalDayFallbackSession ci-dessous et planWeekSessions,
+ * plan-week-sessions-flow.ts) — jamais un chiffre inventé si l'info
+ * manque, ces champs restent alors simplement absents.
+ */
+export interface PlanGoalForDayAnchor extends PlanGoalForTapering {
+  kind: GoalKind
+  distanceKm?: number
+  elevationM?: number
+  researchProfile?: string
+  researchDifficulty?: string
+  researchTrainingDemands?: string
+  researchFinishDefinition?: string
+}
+
+/** Les objectifs dont le jour (anchorDate) tombe dans les bornes de CETTE semaine, triés par date. */
+export function goalDaysWithinWeek(week: PlanWeekSkeleton, goals: PlanGoalForDayAnchor[]): PlanGoalForDayAnchor[] {
+  return goals
+    .filter((g) => g.anchorDate >= week.startDate && g.anchorDate <= week.endDate)
+    .sort((a, b) => a.anchorDate.localeCompare(b.anchorDate))
+}
+
+/**
+ * Séance "jour de l'objectif" DÉTERMINISTE — jamais générée par l'IA,
+ * jamais absente du plan : garantit que ce jour reste clairement marqué
+ * même si le modèle n'a pas (ou mal) produit la proposition enrichie
+ * correspondante (voir use-generate-week-sessions.ts, qui tente d'abord
+ * d'enrichir avec la proposition de l'IA avant de retomber ici en cas
+ * d'échec/d'omission). `durationMinutes: 0` est un sentinel honnête "non
+ * estimé" — jamais une durée de course inventée depuis la distance (ça
+ * supposerait une vitesse moyenne arbitraire).
+ */
+export function buildGoalDayFallbackSession(goal: PlanGoalForDayAnchor): PlanWeekSessionWithValidation {
+  const measures = [
+    goal.distanceKm != null ? `${goal.distanceKm} km` : null,
+    goal.elevationM != null ? `${goal.elevationM} m D+` : null,
+  ].filter((v): v is string => v != null)
+  return {
+    sessionKind: 'cycling',
+    title: goal.eventName,
+    sportType: 'Ride',
+    durationMinutes: 0,
+    intensityLabel: GOAL_KIND_LABELS[goal.kind],
+    rationale:
+      measures.length > 0
+        ? `Jour de l'objectif — ${measures.join(', ')}. Pas de proposition de rythme disponible pour cette édition.`
+        : "Jour de l'objectif. Pas de proposition de rythme disponible pour cette édition.",
+    isGoalDay: true,
+    goalEventName: goal.eventName,
+    date: goal.anchorDate,
+  }
+}
+
 /**
  * Garde-fou déterministe POUR la périodisation multi-objectifs — même
  * discipline que flagFtpTestWeek()/stripWeekdayMentions() : une instruction
@@ -1462,6 +1584,47 @@ export function checkGoalTapering(weeks: PlanWeek[], goals: PlanGoalForTapering[
     }
   }
   return warnings
+}
+
+/**
+ * ⚠️ Reversal conscient du choix documenté ci-dessus pour checkGoalTapering
+ * ("jamais une correction automatique") — retour utilisateur explicite :
+ * "tu dois avoir le pic le 14 mars", pas seulement un avertissement si ce
+ * n'est pas le cas. Pour chaque objectif daté, force la phase de la
+ * semaine qui CONTIENT littéralement l'échéance à 'peak' si elle n'est pas
+ * déjà 'taper'/'peak' — jamais retouchée si déjà correcte (une semaine
+ * 'taper' reste 'taper', tout aussi légitime pour un jour J). Ne touche
+ * JAMAIS les semaines précédentes : l'affûtage qui y mène reste piloté par
+ * le prompt (trainingPlanGeneration) + checkGoalTapering ci-dessus, qui
+ * continue de tourner en complément (son avertissement ne se déclenchera
+ * simplement plus jamais pour LA semaine de l'objectif elle-même, cette
+ * garantie l'ayant déjà rendue taper/peak par construction — il reste utile
+ * pour la semaine PRÉCÉDENTE, non retouchée ici). Un objectif dont
+ * l'échéance tombe après la dernière semaine du plan est ignoré, même
+ * raison que checkGoalTapering.
+ */
+export function enforceGoalWeekPhase(weeks: PlanWeek[], goals: PlanGoalForTapering[]): PlanWeek[] {
+  if (weeks.length === 0) return weeks
+  const lastWeek = weeks[weeks.length - 1]
+  const forcedEventNamesByWeekIndex = new Map<number, string[]>()
+
+  for (const goal of goals) {
+    if (goal.anchorDate > lastWeek.endDate) continue
+    const weekIndex = weeks.findIndex((w) => goal.anchorDate >= w.startDate && goal.anchorDate <= w.endDate)
+    if (weekIndex === -1) continue
+    if (weeks[weekIndex].phase === 'taper' || weeks[weekIndex].phase === 'peak') continue
+    const existing = forcedEventNamesByWeekIndex.get(weekIndex) ?? []
+    forcedEventNamesByWeekIndex.set(weekIndex, [...existing, goal.eventName])
+  }
+
+  if (forcedEventNamesByWeekIndex.size === 0) return weeks
+
+  return weeks.map((w, i) => {
+    const eventNames = forcedEventNamesByWeekIndex.get(i)
+    if (!eventNames) return w
+    const note = `Phase forcée à "Pic" pour correspondre au jour de ${eventNames.join(' / ')}.`
+    return { ...w, phase: 'peak', notes: w.notes ? `${w.notes} ${note}` : note }
+  })
 }
 
 // ── Distance réelle à l'objectif — garde-fou déterministe (notes
