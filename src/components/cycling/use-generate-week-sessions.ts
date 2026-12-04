@@ -113,6 +113,13 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
         .map((g) => ({
           eventName: g.eventName,
           anchorDate: goalAnchorDate(g) as string,
+          // Retour utilisateur, suite directe : "develop le day by day
+          // camp... pour en tirer le meilleur" — endDate (camp uniquement)
+          // permet à goalDaysWithinWeek() d'expanser un camp multi-jours en
+          // une occurrence PAR JOUR (voir goalDayOccurrences,
+          // training-plan-types.ts) plutôt que seulement son jour de
+          // début ; absent/sans effet pour une course/cyclosportive.
+          endDate: g.endDate,
           kind: resolvedGoalKind(g),
           distanceKm: g.distanceKm,
           elevationM: g.elevationM,
@@ -166,6 +173,8 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
                 researchDifficulty: g.researchDifficulty,
                 researchTrainingDemands: g.researchTrainingDemands,
                 researchFinishDefinition: g.researchFinishDefinition,
+                campDayIndex: g.campDayIndex,
+                campDayCount: g.campDayCount,
               }))
             : undefined,
           training: athlete.isConfigured && athlete.data ? {
@@ -265,7 +274,15 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
         const finalGoalDaySessions: PlanWeekSessionWithValidation[] = goalDaysThisWeek.map((goalDay, i) => {
           const aiSession = aiGoalDaySessions[i]
           if (!aiSession) return buildGoalDayFallbackSession(goalDay)
-          return { ...aiSession, isGoalDay: true, goalEventName: goalDay.eventName, date: goalDay.anchorDate }
+          return {
+            ...aiSession,
+            isGoalDay: true,
+            goalEventName: goalDay.eventName,
+            date: goalDay.anchorDate,
+            // Même garde que buildGoalDayFallbackSession — jamais une clé
+            // explicitement `undefined` écrite ensuite dans Firestore.
+            ...(goalDay.campDayIndex != null ? { campDayIndex: goalDay.campDayIndex, campDayCount: goalDay.campDayCount } : {}),
+          }
         })
         const reservedDates = new Set(goalDaysThisWeek.map((g) => g.anchorDate))
 

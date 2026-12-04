@@ -92,7 +92,14 @@ export function PlanSessionDetail({ session, index, week, completion, today, isS
           <div className="flex items-center gap-1.5 flex-wrap">
             {session.isGoalDay && (
               <Badge className="text-xs gap-1 bg-primary text-primary-foreground hover:bg-primary">
-                <Flag className="w-3 h-3" /> Jour J{session.goalEventName ? ` — ${session.goalEventName}` : ''}
+                <Flag className="w-3 h-3" />
+                {/* Retour utilisateur : "develop le day by day camp... pour
+                    en tirer le meilleur" — un jour de camp multi-jours se
+                    dit "Jour N/T" plutôt que "Jour J" (qui ne veut dire
+                    quelque chose que pour une course/cyclosportive, un seul
+                    jour daté). */}
+                {session.campDayCount && session.campDayCount > 1 ? `Camp — Jour ${session.campDayIndex}/${session.campDayCount}` : 'Jour J'}
+                {session.goalEventName ? ` — ${session.goalEventName}` : ''}
               </Badge>
             )}
             {session.date && (

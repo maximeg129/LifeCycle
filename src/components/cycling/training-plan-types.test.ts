@@ -41,6 +41,7 @@ import {
   buildRollingAdjustmentContext,
   applyRollingWindowAdjustments,
   goalDaysWithinWeek,
+  goalDayOccurrences,
   buildGoalDayFallbackSession,
   enforceGoalWeekPhase,
   type PlanWeekContent,
@@ -1502,6 +1503,49 @@ describe('enforceGoalWeekPhase', () => {
   })
 })
 
+describe('goalDayOccurrences', () => {
+  function goalDay(overrides: Partial<PlanGoalForDayAnchor>): PlanGoalForDayAnchor {
+    return { eventName: 'Course A', anchorDate: '2026-09-10', kind: 'race', ...overrides }
+  }
+
+  it('returns a single unchanged occurrence for a race/cyclosportive', () => {
+    const goal = goalDay({ kind: 'cyclosportive' })
+    expect(goalDayOccurrences(goal)).toEqual([goal])
+  })
+
+  it('returns a single unchanged occurrence for a camp missing endDate', () => {
+    const goal = goalDay({ kind: 'camp' })
+    expect(goalDayOccurrences(goal)).toEqual([goal])
+  })
+
+  it('returns a single unchanged occurrence for a camp whose endDate is not after its start', () => {
+    const goal = goalDay({ kind: 'camp', endDate: '2026-09-10' }) // même jour
+    expect(goalDayOccurrences(goal)).toEqual([goal])
+    expect(goalDayOccurrences(goalDay({ kind: 'camp', endDate: '2026-09-09' }))).toEqual([goalDay({ kind: 'camp', endDate: '2026-09-09' })])
+  })
+
+  // Retour utilisateur : "develop le day by day camp, soit en definissant
+  // un objectif d'entrainement potentiel sur chaque jour de camp pour en
+  // tirer le meilleur."
+  it('expands a multi-day camp into one occurrence per calendar day, inclusive of both bounds', () => {
+    const goal = goalDay({ eventName: 'Camp Été 2026', kind: 'camp', anchorDate: '2026-07-01', endDate: '2026-07-04' })
+    const occurrences = goalDayOccurrences(goal)
+    expect(occurrences.map((o) => o.anchorDate)).toEqual(['2026-07-01', '2026-07-02', '2026-07-03', '2026-07-04'])
+  })
+
+  it('tags each camp occurrence with its 1-based position and the total day count', () => {
+    const goal = goalDay({ kind: 'camp', anchorDate: '2026-07-01', endDate: '2026-07-03' })
+    const occurrences = goalDayOccurrences(goal)
+    expect(occurrences.map((o) => [o.campDayIndex, o.campDayCount])).toEqual([[1, 3], [2, 3], [3, 3]])
+  })
+
+  it('preserves every other field (eventName, distanceKm...) across every occurrence', () => {
+    const goal = goalDay({ kind: 'camp', anchorDate: '2026-07-01', endDate: '2026-07-02', distanceKm: 300, elevationM: 4000 })
+    const occurrences = goalDayOccurrences(goal)
+    expect(occurrences.every((o) => o.eventName === goal.eventName && o.distanceKm === 300 && o.elevationM === 4000)).toBe(true)
+  })
+})
+
 describe('goalDaysWithinWeek', () => {
   const week: PlanWeekSkeleton = { weekNumber: 1, startDate: '2026-09-07', endDate: '2026-09-13' }
 
@@ -1526,6 +1570,27 @@ describe('goalDaysWithinWeek', () => {
     const goals = [goalDay({ eventName: 'Second', anchorDate: '2026-09-12' }), goalDay({ eventName: 'First', anchorDate: '2026-09-08' })]
     const result = goalDaysWithinWeek(week, goals)
     expect(result.map((g) => g.eventName)).toEqual(['First', 'Second'])
+  })
+
+  it('expands a multi-day camp and keeps only the occurrences that fall within this week', () => {
+    // Camp du 11 au 17 sept — seuls 11-13 tombent dans cette semaine (07-13), 14-17 dans la suivante.
+    const goal = goalDay({ eventName: 'Camp', kind: 'camp', anchorDate: '2026-09-11', endDate: '2026-09-17' })
+    const result = goalDaysWithinWeek(week, [goal])
+    expect(result.map((o) => o.anchorDate)).toEqual(['2026-09-11', '2026-09-12', '2026-09-13'])
+    expect(result.map((o) => o.campDayCount)).toEqual([7, 7, 7])
+    expect(result.map((o) => o.campDayIndex)).toEqual([1, 2, 3])
+  })
+
+  it('interleaves camp-day occurrences with a plain race day, sorted by date', () => {
+    const camp = goalDay({ eventName: 'Camp', kind: 'camp', anchorDate: '2026-09-07', endDate: '2026-09-09' })
+    const race = goalDay({ eventName: 'Course B', anchorDate: '2026-09-08' })
+    const result = goalDaysWithinWeek(week, [camp, race])
+    expect(result.map((o) => [o.anchorDate, o.eventName])).toEqual([
+      ['2026-09-07', 'Camp'],
+      ['2026-09-08', 'Camp'],
+      ['2026-09-08', 'Course B'],
+      ['2026-09-09', 'Camp'],
+    ])
   })
 })
 
@@ -1564,6 +1629,28 @@ describe('buildGoalDayFallbackSession', () => {
   it('labels the session by the goal kind', () => {
     expect(buildGoalDayFallbackSession(goalDay({ kind: 'cyclosportive' })).intensityLabel).toBe('Cyclosportive')
     expect(buildGoalDayFallbackSession(goalDay({ kind: 'camp' })).intensityLabel).toBe("Camp d'entraînement")
+  })
+
+  // Retour utilisateur : "develop le day by day camp... pour en tirer le
+  // meilleur" — une occurrence de camp multi-jours (campDayCount > 1) se
+  // numérote dans le titre/la note, jamais pour une course/cyclosportive.
+  it('suffixes the title with "Jour N/T" for a multi-day camp occurrence', () => {
+    const session = buildGoalDayFallbackSession(goalDay({ kind: 'camp', eventName: 'Camp Été', campDayIndex: 2, campDayCount: 5 }))
+    expect(session.title).toBe('Camp Été — Jour 2/5')
+    expect(session.rationale).toContain('Jour 2/5 du camp')
+    expect(session.campDayIndex).toBe(2)
+    expect(session.campDayCount).toBe(5)
+  })
+
+  it('never suffixes the title for a single-day goal, camp or not', () => {
+    expect(buildGoalDayFallbackSession(goalDay({})).title).toBe('Marmotte 2026')
+    expect(buildGoalDayFallbackSession(goalDay({ kind: 'camp' })).title).toBe('Marmotte 2026')
+  })
+
+  it('never carries a campDayIndex/campDayCount key at all when the goal has none (never an explicit undefined — Firestore would reject it)', () => {
+    const session = buildGoalDayFallbackSession(goalDay({}))
+    expect('campDayIndex' in session).toBe(false)
+    expect('campDayCount' in session).toBe(false)
   })
 })
 
