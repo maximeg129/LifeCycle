@@ -3,6 +3,7 @@ import {
   clampWeeklyMinutes,
   weeksUntilEvent,
   clampPlanWeeks,
+  defaultPlanName,
   buildPlanWeekSkeleton,
   mergePlanWeeks,
   currentPlanWeek,
@@ -108,6 +109,12 @@ describe('clampPlanWeeks', () => {
 
   it('caps at the maximum for a very large value', () => {
     expect(clampPlanWeeks(52)).toBe(24)
+  })
+})
+
+describe('defaultPlanName', () => {
+  it('derives a name from the primary goal, never inventing new data', () => {
+    expect(defaultPlanName('Marmotte Granfondo')).toBe('Préparation Marmotte Granfondo')
   })
 })
 

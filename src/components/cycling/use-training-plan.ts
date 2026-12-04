@@ -30,6 +30,7 @@ import { adjustRollingWindow } from '@/ai/flows/rolling-window-adjustment-flow'
 import {
   clampWeeklyMinutes,
   clampPlanWeeks,
+  defaultPlanName,
   weeksUntilEvent,
   buildPlanWeekSkeleton,
   mergePlanWeeks,
@@ -311,6 +312,11 @@ export function useTrainingPlan() {
         return false
       }
       const output = result.data
+      // Bug réel : le modèle omet parfois ce champ pourtant top-level/requis
+      // en sortie, même après le retry-once de generateJson — voir le
+      // commentaire sur le schéma (training-plan-generation-flow.ts) et
+      // defaultPlanName (training-plan-types.ts) pour le détail complet.
+      const planName = output.planName || defaultPlanName(primaryGoal.eventName)
 
       const skeleton = buildPlanWeekSkeleton(today, weekCount)
       // Revue externe §1.8 : garantie déterministe d'un test FTP recommandé
@@ -345,7 +351,7 @@ export function useTrainingPlan() {
       const ref = doc(collection(db, `users/${user.uid}/trainingPlans`))
       const data: TrainingPlanDoc & { createdAt: unknown } = {
         userId: user.uid,
-        name: output.planName,
+        name: planName,
         status: 'active',
         startDate: forcedWeeks[0]?.startDate ?? today,
         endDate: forcedWeeks[forcedWeeks.length - 1]?.endDate ?? latestDate,
@@ -376,14 +382,14 @@ export function useTrainingPlan() {
         return false
       }
 
-      toast({ title: 'Plan généré', description: `${output.planName} — ${weekCount} semaines` })
+      toast({ title: 'Plan généré', description: `${planName} — ${weekCount} semaines` })
       // Phase D — "l'utilisateur demande une nouvelle génération du plan...
       // et envoie (pour l'instant un email) lorsque le nouveau plan est
       // disponible." Best-effort, jamais attendu — voir notify-plan-ready.ts.
       void notifyPlanReady(
         user,
         'Votre plan LifeCycle est prêt',
-        `${output.planName} a été généré — ${weekCount} semaines, du ${today} au ${weeks[weeks.length - 1]?.endDate ?? latestDate}.\n\n` +
+        `${planName} a été généré — ${weekCount} semaines, du ${today} au ${weeks[weeks.length - 1]?.endDate ?? latestDate}.\n\n` +
           `Prochain objectif : ${primaryGoal.eventName} le ${goalAnchorDate(primaryGoal)}.\n\n` +
           `Ouvrez LifeCycle Pro pour consulter le détail du plan.`
       )

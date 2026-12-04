@@ -1,6 +1,6 @@
-// ── Vérification hors ligne : génération du plan avec notes/targetStrengthMinutes null ──
+// ── Vérification hors ligne : génération du plan avec des champs omis/null ──
 //
-// Bug réel rapporté : "il y a un problème pour générer le plan" (capture
+// Bug réel rapporté n°1 : "il y a un problème pour générer le plan" (capture
 // d'écran du formulaire "Nouveau plan", musculation incluse). Diagnostic :
 // `weeks[].notes`/`weeks[].targetStrengthMinutes` (training-plan-generation-flow.ts)
 // étaient `z.string().optional()`/`z.number().optional()` — requis-ou-absent,
@@ -12,17 +12,24 @@
 // `TrainingPlanGenerationOutput` avant le correctif (tsc échouerait sur le
 // `satisfies` ci-dessous), donc ce test est la garde de non-régression.
 //
+// Bug réel rapporté n°2 : "L'IA n'a pas pu générer de plan / La réponse de
+// l'IA n'a pas le format attendu : Required (champ "planName")" — même
+// après le retry-once de generateJson (voir CLAUDE.md), le modèle a omis ce
+// champ top-level deux tentatives de suite en prod. `planName` est désormais
+// `.nullable().optional()` (voir le commentaire sur le schéma) ; le fixture
+// ci-dessous couvre explicitement ce cas (absent) en plus du précédent.
+//
 // Cet environnement n'a pas de ANTHROPIC_API_KEY (voir apphosting.yaml) —
-// un vrai appel au modèle n'est pas exécutable ici ; ce test vérifie tout
-// ce qui EST vérifiable sans appel réseau : la forme du type, et que
-// mergePlanWeeks() (le consommateur réel côté use-training-plan.ts) traite
-// bien `null` comme "absent" plutôt que de le laisser fuiter dans le plan
+// un vrai appel au modèle n'est pas exécutable ici ; ces tests vérifient
+// tout ce qui EST vérifiable sans appel réseau : la forme du type, et que
+// mergePlanWeeks()/le repli côté use-training-plan.ts traitent bien un champ
+// manquant comme "absent" plutôt que de le laisser fuiter dans le plan
 // persisté (Firestore refuse une valeur `undefined` imbriquée, mais une
-// clé simplement omise est correcte).
+// clé simplement omise est correcte) ou de faire échouer toute la génération.
 
 import { describe, it, expect } from 'vitest'
 import type { TrainingPlanGenerationOutput } from './training-plan-generation-flow'
-import { buildPlanWeekSkeleton, mergePlanWeeks } from '@/components/cycling/training-plan-types'
+import { buildPlanWeekSkeleton, mergePlanWeeks, defaultPlanName } from '@/components/cycling/training-plan-types'
 
 const plausibleModelOutput: TrainingPlanGenerationOutput = {
   verdict: 'ok',
@@ -37,6 +44,13 @@ const plausibleModelOutput: TrainingPlanGenerationOutput = {
     { phase: 'recovery', focus: 'Décharge', targetWeeklyMinutes: 240, notes: null, targetStrengthMinutes: null },
   ],
   warnings: [],
+} satisfies TrainingPlanGenerationOutput
+
+// Le modèle a omis "planName" entièrement (pas null, absent) — exactement
+// le bug réel : `planName?: string | null` accepte aussi `undefined`.
+const modelOutputMissingPlanName: TrainingPlanGenerationOutput = {
+  ...plausibleModelOutput,
+  planName: undefined,
 } satisfies TrainingPlanGenerationOutput
 
 describe('training-plan-generation-flow — notes/targetStrengthMinutes: null fixture', () => {
@@ -63,5 +77,18 @@ describe('training-plan-generation-flow — notes/targetStrengthMinutes: null fi
     // mergePlanWeeks ; `null` lui-même est accepté mais serait honnêtement
     // faux ici puisque "absent" est le sens voulu, pas "note vide").
     expect(JSON.stringify(weeks)).not.toContain('null')
+  })
+})
+
+describe('training-plan-generation-flow — planName absent fixture', () => {
+  it('a model response entirely missing planName satisfies the real TrainingPlanGenerationOutput type', () => {
+    // La vérification a déjà eu lieu à la compilation (satisfies ci-dessus,
+    // aurait échoué avant le correctif puisque planName était requis).
+    expect(modelOutputMissingPlanName.planName).toBeUndefined()
+  })
+
+  it('the client-side fallback (defaultPlanName) produces an honest, derived name rather than failing the whole plan', () => {
+    const fallback = modelOutputMissingPlanName.planName || defaultPlanName('Marmotte Granfondo')
+    expect(fallback).toBe('Préparation Marmotte Granfondo')
   })
 })

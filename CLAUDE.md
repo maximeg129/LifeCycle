@@ -6080,6 +6080,63 @@ la progression proposée par l'IA à travers les jours du camp reste invérifiab
 réservation de chaque jour, repli sans IA) sont garanties par construction ; à confirmer par
 l'utilisateur à la prochaine génération réelle d'une semaine couvrant un camp multi-jours.
 
+## Fix réel : plan généré sans nom — `planName` omis malgré le retry-once
+
+Retour utilisateur, capture d'écran à l'appui : "L'IA n'a pas pu générer de plan / La réponse de
+l'IA n'a pas le format attendu : Required (champ "planName")." Même famille de bug Zod déjà
+documentée plusieurs fois dans ce fichier (`restSeconds`/`repsMin`/`repsMax`/
+`sessionLocationAdjustment`/`notes`/`targetStrengthMinutes`), mais avec une différence structurelle
+importante par rapport à TOUTES ces occurrences précédentes : `planName` est un champ TOP-LEVEL
+(pas imbriqué dans `weeks[]`), et le message final vient donc après que le retry-once de
+`generateJson()` (voir "Fix réel : `generateJson` retente une fois..." juste au-dessus) a déjà été
+épuisé — le modèle a omis ce même champ sur DEUX tentatives indépendantes, pas une seule.
+
+**Diagnostic** — lecture complète de `training-plan-generation-flow.ts`/`invokeCoach.ts`/
+`outputContract.ts` : le gabarit JSON du prompt cite déjà `"planName": "nom court du plan"` comme
+tout premier champ, donc pas la même cause que `sessionLocationAdjustment` (aucun gabarit du tout).
+`invokeCoachJson` compose le prompt final en DEUX templates JSON séparés — celui de
+`describeCoachOutputContract()` (les 5 champs de contrat : verdict/summary/recommendation/reasons/
+uncertainty) puis celui propre au flow (`planName`/`weeks`/`warnings`), avec la seule indication
+"(plus les champs de contrat obligatoires décrits plus haut...)" pour les faire fusionner — un
+objet final potentiellement très volumineux (jusqu'à 24 semaines, voir `MAX_PLAN_WEEKS`) composé de
+deux moitiés de prompt distinctes. `planName` n'a par ailleurs aucun recoupement sémantique évident
+avec les autres champs (contrairement à `summary`, redéfini par ce flow comme un vrai paragraphe) —
+mais reste un simple libellé isolé en tête d'un objet dont le vrai poids informationnel est ailleurs
+(`weeks`), ce qui en fait plausiblement le champ le plus "sacrifiable" pour un modèle qui doit tenir
+un gros objet JSON en tête tout en respectant le contrat de sortie en plus du schéma du flow.
+
+**Correctif — même discipline que `notes`/`targetStrengthMinutes`, appliquée ici à un champ
+top-level pour la première fois** : `planName` passe à `.nullable().optional()`
+(`training-plan-generation-flow.ts`). Contrairement à ces deux précédents, `planName` n'a pas de
+sens "null légitime" (un plan a toujours vocation à porter un nom) — mais c'est un simple libellé,
+jamais une donnée physiologique/chiffrée, donc un nom de repli DÉTERMINISTE peut le remplacer sans
+jamais inventer de fait : **`defaultPlanName(primaryGoalEventName)`** (`training-plan-types.ts`,
+pur/testé) renvoie `"Préparation {nom de l'objectif principal}"` — dérivé de l'objectif déjà choisi
+par l'athlète lui-même dans le formulaire, jamais une donnée nouvelle. `use-training-plan.ts`'s
+`generate()` applique `output.planName || defaultPlanName(primaryGoal.eventName)` une seule fois
+(`const planName = ...`), réutilisé aux 3 points qui lisaient jusqu'ici `output.planName`
+directement (le document Firestore créé, le toast de confirmation, le texte de l'email "plan prêt",
+voir "Phase D" plus haut) — jeter toute une génération multi-semaines coûteuse (et déjà
+potentiellement longue à obtenir) pour ce seul champ cosmétique aurait été disproportionné, alors
+que le reste de la réponse (verdict/summary/weeks/warnings...) reste parfaitement exploitable.
+
+**Portée volontairement limitée à ce seul champ** — aucun changement à `generateJson()`/
+`invokeCoachJson`/`describeCoachOutputContract()` eux-mêmes : le retry-once déjà en place reste la
+première ligne de défense (il corrigera la majorité des cas où le modèle omet `planName` une seule
+fois sur deux tentatives) ; ce correctif ne couvre que le résidu — les deux tentatives omettent le
+même champ — en évitant qu'il fasse échouer toute la génération plutôt qu'en essayant de l'empêcher
+structurellement (aucune garantie de prompt ne peut l'être, voir la discipline déjà actée ailleurs
+dans ce fichier).
+
+Tests (`training-plan-types.test.ts`, 1 nouveau pour `defaultPlanName` ;
+`training-plan-generation-output.test.ts`, 2 nouveaux — un fixture avec `planName: undefined`
+satisfait bien le vrai type `TrainingPlanGenerationOutput`, et le repli `defaultPlanName` produit le
+nom attendu) — 1174/1174 au total, tsc/eslint/build clean. Comme pour les correctifs précédents de
+cette même famille, invérifiable en conditions réelles depuis ce sandbox (pas
+d'`ANTHROPIC_API_KEY`) — la garantie que la génération ne peut plus échouer pour ce seul champ est
+assurée par construction (schéma relaxé + repli déterministe testés), mais la fréquence réelle de
+l'omission par le modèle reste à observer par l'utilisateur à la prochaine génération d'un plan.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
