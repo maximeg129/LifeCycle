@@ -130,6 +130,22 @@ export function defaultPlanName(primaryGoalEventName: string): string {
   return `Préparation ${primaryGoalEventName}`
 }
 
+/**
+ * Repli DÉTERMINISTE pour la "why" d'une semaine — retour utilisateur :
+ * "le plan devrait donner un overview... des semaines planifiées avec les
+ * whys." Le prompt (trainingPlanGeneration/trainingPlanRecalibration)
+ * demande désormais toujours un court "pourquoi" dans `notes`, mais une
+ * instruction de prompt seule reste une préférence que le modèle peut
+ * ignorer (même discipline que `defaultPlanName`/`flagFtpTestWeek`) —
+ * jamais une absence de `notes` affichée comme une case vide dans la
+ * grille. Générique mais honnête (phase + volume réels), jamais une
+ * donnée inventée.
+ */
+export function defaultWeekRationale(phase: PlanPhase, targetWeeklyMinutes: number): string {
+  const hours = Math.round((targetWeeklyMinutes / 60) * 10) / 10
+  return `Semaine ${PHASE_LABELS[phase].toLowerCase()} — volume visé : ${hours}h.`
+}
+
 export interface PlanWeekSkeleton {
   weekNumber: number
   startDate: string

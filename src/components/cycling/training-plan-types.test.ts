@@ -4,6 +4,7 @@ import {
   weeksUntilEvent,
   clampPlanWeeks,
   defaultPlanName,
+  defaultWeekRationale,
   buildPlanWeekSkeleton,
   mergePlanWeeks,
   currentPlanWeek,
@@ -115,6 +116,16 @@ describe('clampPlanWeeks', () => {
 describe('defaultPlanName', () => {
   it('derives a name from the primary goal, never inventing new data', () => {
     expect(defaultPlanName('Marmotte Granfondo')).toBe('Préparation Marmotte Granfondo')
+  })
+})
+
+describe('defaultWeekRationale', () => {
+  it('cites the real phase and rounded hours, never a guessed reason', () => {
+    expect(defaultWeekRationale('build', 480)).toBe('Semaine développement — volume visé : 8h.')
+  })
+
+  it('rounds to one decimal rather than truncating', () => {
+    expect(defaultWeekRationale('base', 320)).toBe('Semaine base — volume visé : 5.3h.')
   })
 })
 

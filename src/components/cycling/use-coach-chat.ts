@@ -220,7 +220,7 @@ export function useCoachChat() {
   // — même fetch que l'onglet Aujourd'hui, pas dupliqué en logique.
   const planActivities = useActivities(activePlan?.startDate ?? todayId, todayId)
   const { recalibrateNow } = useRecalibratePlan({
-    user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete,
+    user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, lifestyle,
     // Jamais automatique ici, contrairement à l'onglet Aujourd'hui (son
     // autre appelant) : Stella ne doit recalibrer QUE sur demande
     // explicite de l'athlète dans la conversation, jamais silencieusement

@@ -31,9 +31,10 @@
 // périodisation CYCLISTE (%FTP, zones Coggan), une séance de force n'a pas
 // sa place dans ce calcul.
 
-import { subDays, format } from 'date-fns'
+import { subDays, format, differenceInCalendarDays } from 'date-fns'
 import { bestRpe, isReimportedStrengthActivityType, type RpeFieldsLike, type SportTypeFieldsLike } from '@/lib/intervals-api'
 import { completedRideZone, type CompletedRideIntensityInput } from './plan-calendar-types'
+import { mondayOf } from './load-types'
 
 export interface TrainingHistoryActivityLike extends CompletedRideIntensityInput, RpeFieldsLike, SportTypeFieldsLike {
   start_date_local?: string | null
@@ -144,6 +145,49 @@ export function buildTrainingHistorySummary(
     avgRpe,
     ratedSessionsPct,
   }
+}
+
+/**
+ * Même agrégat que `buildTrainingHistorySummary`, mais borné à la semaine
+ * calendaire EN COURS (lundi → aujourd'hui inclus, même convention que
+ * `buildPlanWeekSkeleton`/`mondayOf`) — retour utilisateur : "l'agent...
+ * pick up... la last training, including those of the current week."
+ * `buildTrainingHistorySummary` (90j) couvre déjà techniquement la semaine
+ * en cours dans son agrégat, mais la noie dans 3 mois de moyenne ; ce
+ * helper isole EXACTEMENT "qu'ai-je fait depuis lundi" — même fonction,
+ * juste une fenêtre plus courte, jamais un deuxième calcul.
+ */
+export function currentWeekTrainingSummary(
+  activities: TrainingHistoryActivityLike[],
+  ftp: number | null | undefined,
+  todayIso: string
+): TrainingHistorySummary {
+  const monday = mondayOf(todayIso)
+  const daysSinceMonday = differenceInCalendarDays(new Date(`${todayIso}T00:00:00`), new Date(`${monday}T00:00:00`)) + 1
+  return buildTrainingHistorySummary(activities, ftp, todayIso, daysSinceMonday)
+}
+
+/**
+ * Texte compact pour le prompt — omet volontairement `volumeTrend`
+ * (1ère vs 2e moitié de 1-7 jours n'a pas de sens) et `ratedSessionsPct`
+ * (peu utile sur si peu de sorties), contrairement à
+ * `formatTrainingHistoryForPrompt` (fenêtre de 90j).
+ */
+export function formatCurrentWeekForPrompt(summary: TrainingHistorySummary): string {
+  if (summary.activityCount === 0) {
+    return "Aucune sortie vélo réalisée cette semaine (depuis lundi) pour l'instant."
+  }
+  const lines = [
+    `${summary.activityCount} sortie(s) cette semaine (depuis lundi), ${summary.totalHours}h au total.`,
+    summary.zoneTimePct != null
+      ? `Répartition par zone : ${Object.entries(summary.zoneTimePct)
+          .sort(([a], [b]) => Number(a) - Number(b))
+          .map(([zone, pct]) => `Z${zone} ${pct}%`)
+          .join(', ')} — ${summary.highIntensityCount} sortie(s) en zone Seuil (Z4) ou au-dessus.`
+      : null,
+    summary.avgRpe != null ? `RPE moyen : ${summary.avgRpe}/10.` : null,
+  ].filter((l): l is string => l != null)
+  return lines.join(' ')
 }
 
 const VOLUME_TREND_LABELS: Record<NonNullable<TrainingHistorySummary['volumeTrend']>, string> = {

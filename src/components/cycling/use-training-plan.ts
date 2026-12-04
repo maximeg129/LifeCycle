@@ -38,6 +38,7 @@ import {
   checkGoalTapering,
   enforceGoalWeekPhase,
   buildGoalSnapshots,
+  defaultWeekRationale,
   currentPlanWeek,
   planSessionExternalId,
   clampDateToWeek,
@@ -58,7 +59,7 @@ import {
   type WeekdayAvailabilityMinutes,
 } from './training-plan-types'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
-import { buildWorkoutEventPayload, summarizeRecentSessions, signalToTrendLabel } from './daily-workout-types'
+import { buildWorkoutEventPayload, summarizeRecentSessions } from './daily-workout-types'
 import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
 import { notifyPlanReady } from './notify-plan-ready'
 import type { CoachReason } from '@/ai/coach/outputContract'
@@ -68,10 +69,10 @@ import { useStrengthLogs } from './use-strength-logs'
 import { useGenerateWeekSessions } from './use-generate-week-sessions'
 import { useRecalibratePlan, type PlanRecalibrationEntry } from './use-recalibrate-plan'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
-import { buildRecoveryNotes } from '@/components/lifestyle/lifestyle-types'
 import { useWeatherPreferences } from './use-weather-preferences'
 import { fetchWeatherForecastDays } from '@/ai/weather'
-import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt } from './training-history-types'
+import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt, currentWeekTrainingSummary, formatCurrentWeekForPrompt } from './training-history-types'
+import { buildRecoveryContext } from './recovery-context'
 
 interface IntervalsCredentialsDoc {
   intervalsAthleteId?: string
@@ -139,6 +140,18 @@ export interface TrainingPlanDoc {
    * l'onglet le même jour. Absent tant qu'il n'a jamais tourné.
    */
   lastRollingAdjustmentDate?: string
+  /**
+   * Bilan coach du jour — retour utilisateur : "l'agent devrait coacher
+   * l'utilisateur en lui disant s'il y a des problèmes avec son plan ou ses
+   * activités actuelles." Posé par le MÊME appel IA que l'ajustement
+   * quotidien de la fenêtre glissante ci-dessus (lastRollingAdjustmentDate)
+   * — ce flow produit déjà verdict/summary/recommendation (contrat de
+   * sortie coach), jamais un deuxième appel IA juste pour ce texte.
+   * Uniquement posé si cet appel a réellement eu lieu ET réussi (jamais sur
+   * `result.ok === false`, jamais quand aucun candidat n'a déclenché
+   * d'appel ce jour-là — voir l'effet "rollingWindowAdjustment" plus bas).
+   */
+  dailyCoachNote?: { date: string; verdict: 'ok' | 'warn' | 'block'; summary: string; recommendation: string }
 }
 
 // PlanRecalibrationEntry est maintenant défini dans use-recalibrate-plan.ts
@@ -306,6 +319,19 @@ export function useTrainingPlan() {
         recentTrainingHistory: recentHistoryActivities.data.length > 0
           ? formatTrainingHistoryForPrompt(buildTrainingHistorySummary(recentHistoryActivities.data, athlete.data?.ftp, today, 90))
           : undefined,
+        // Retour utilisateur : "y compris celles de la semaine en cours" —
+        // isole explicitement "qu'ai-je fait depuis lundi" (déjà couvert en
+        // théorie par recentTrainingHistory, mais noyé dans 90 jours).
+        currentWeekTrainingHistory: recentHistoryActivities.data.length > 0
+          ? formatCurrentWeekForPrompt(currentWeekTrainingSummary(recentHistoryActivities.data, athlete.data?.ftp, today))
+          : undefined,
+        // Retour utilisateur : "l'agent devrait aller chercher tous les
+        // points de données de santé des dernières semaines" — même bloc
+        // (sommeil/HRV+tendance/FC repos+tendance/readiness/notes
+        // manuelles) déjà construit pour l'ajustement quotidien ci-dessous
+        // (voir buildRecoveryContext, recovery-context.ts), jamais un
+        // deuxième calcul.
+        recovery: buildRecoveryContext(lifestyle.latest, governor.signals.hrvTrend, governor.signals.restingHR, lifestyle.readiness),
       })
       if (!result.ok) {
         toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: result.error })
@@ -339,10 +365,17 @@ export function useTrainingPlan() {
       // complet. Appliqué APRÈS checkGoalTapering (qui lit encore les
       // phases d'origine pour ses avertissements existants sur les autres
       // garde-fous S05/plan), mais sur le MÊME tableau `weeks` final.
-      const forcedWeeks = enforceGoalWeekPhase(
+      const forcedWeeksRaw = enforceGoalWeekPhase(
         weeks,
         datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
       )
+      // Retour utilisateur : "le plan devrait donner un overview... des
+      // semaines planifiées avec les whys" — le prompt demande déjà au
+      // modèle de toujours remplir "notes" (voir training-plan-generation-
+      // flow.ts), mais une instruction de prompt seule n'est jamais une
+      // garantie (même discipline que defaultPlanName/flagFtpTestWeek) :
+      // repli déterministe pour toute semaine qui en manquerait encore.
+      const forcedWeeks = forcedWeeksRaw.map((w) => (w.notes ? w : { ...w, notes: defaultWeekRationale(w.phase, w.targetWeeklyMinutes) }))
 
       // Archive whatever was previously active — one active plan at a time.
       const existing = await getDocs(query(collection(db, `users/${user.uid}/trainingPlans`), where('status', '==', 'active')))
@@ -400,7 +433,7 @@ export function useTrainingPlan() {
     } finally {
       setIsGenerating(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, recentHistoryActivities.data, toast])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, governor.signals.hrvTrend, governor.signals.restingHR, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, recentHistoryActivities.data, lifestyle.latest, lifestyle.readiness, toast])
 
   // Recalibration automatique — extrait dans use-recalibrate-plan.ts pour
   // être réutilisable par use-coach-chat.ts aussi (voir son commentaire de
@@ -409,7 +442,7 @@ export function useTrainingPlan() {
   // hook garde le déclenchement automatique et silencieux à l'ouverture de
   // l'onglet Plan, comportement identique à avant cette extraction.
   const { recalibrateNow, isRecalibrating } = useRecalibratePlan({
-    user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete,
+    user, db, activePlan, isLoadingPlan, planActivities, todayId, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, lifestyle,
   })
 
   const archivePlan = useCallback(async (planId: string) => {
@@ -793,16 +826,9 @@ export function useTrainingPlan() {
           // 7 jours) — planActivities couvre déjà toute la durée du plan,
           // aucun nouveau fetch pour ce signal.
           recentSessions: summarizeRecentSessions(planActivities.data, todayId, 7, athlete.data?.ftp),
-          recovery: lifestyle.latest ? {
-            sleepHours: lifestyle.latest.sleepHours,
-            sleepQuality: lifestyle.latest.sleepQuality,
-            hrv: lifestyle.latest.hrv,
-            hrvTrend: signalToTrendLabel(governor.signals.hrvTrend),
-            restingHR: lifestyle.latest.restingHR,
-            restingHRTrend: signalToTrendLabel(governor.signals.restingHR),
-            readiness: lifestyle.readiness ?? undefined,
-            recoveryNotes: buildRecoveryNotes(lifestyle.latest),
-          } : undefined,
+          // Même construction que generate() ci-dessus (buildRecoveryContext,
+          // recovery-context.ts) — un seul calcul, pas une deuxième copie.
+          recovery: buildRecoveryContext(lifestyle.latest, governor.signals.hrvTrend, governor.signals.restingHR, lifestyle.readiness),
           weatherByDate: weatherByDate.length > 0 ? weatherByDate.map((w) => ({ date: w.date, temperatureCelsius: w.temperatureCelsius, windSpeedKmh: w.windSpeedKmh, conditions: w.conditions })) : undefined,
           goalsInWindow: goalsInWindow.length > 0 ? goalsInWindow : undefined,
           weeklyAvailabilityMinutes: trainingPreferences.data?.weeklyAvailabilityMinutes as number[] | undefined,
@@ -817,12 +843,25 @@ export function useTrainingPlan() {
           return
         }
 
+        // Retour utilisateur : "l'agent devrait coacher l'utilisateur en lui
+        // disant s'il y a des problèmes avec son plan ou ses activités
+        // actuelles" — ce flow produit déjà verdict/summary/recommendation
+        // (contrat de sortie coach) pour expliquer SON ajustement ; posé ici
+        // comme bilan du jour, jamais un deuxième appel IA juste pour ça.
+        const dailyCoachNote: TrainingPlanDoc['dailyCoachNote'] = {
+          date: todayId,
+          verdict: result.data.verdict,
+          summary: result.data.summary,
+          recommendation: result.data.recommendation,
+        }
+
         const { updatedSessionsByWeek, applied } = applyRollingWindowAdjustments(weeksInput, result.data.adjustments, todayId)
         if (updatedSessionsByWeek.size === 0) {
           // "changed: false" partout — résultat NORMAL et ATTENDU la
           // plupart du temps (voir le prompt du flow), jamais un toast pour
-          // rien.
-          await markRanToday()
+          // rien. Le bilan coach reste posé : "rien à ajuster" n'empêche pas
+          // d'avoir un avis à partager (ex. "la charge reste soutenable").
+          await markRanToday({ dailyCoachNote })
           return
         }
 
@@ -830,7 +869,7 @@ export function useTrainingPlan() {
           const updated = updatedSessionsByWeek.get(w.weekNumber)
           return updated ? { ...w, sampleSessions: updated } : w
         })
-        await markRanToday({ weeks })
+        await markRanToday({ weeks, dailyCoachNote })
         const describe = (a: (typeof applied)[number]) =>
           a.fromDate === a.toDate
             ? `${a.title} (contenu ajusté)`
