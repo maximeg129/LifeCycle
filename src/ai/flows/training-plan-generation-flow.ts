@@ -74,7 +74,20 @@ export type TrainingPlanGenerationInput = z.infer<typeof TrainingPlanGenerationI
 const PlanPhaseEnum = z.enum(['base', 'build', 'peak', 'taper', 'recovery']);
 
 const TrainingPlanGenerationOutputSchema = withCoachOutputContract({
-  planName: z.string().describe('Short plan name, e.g. "Préparation Marmotte 2026".'),
+  // .nullable().optional() — même famille de bug déjà rencontrée et corrigée
+  // pour weeks[].notes/targetStrengthMinutes (voir CLAUDE.md "Fix réel :
+  // génération du plan échouait..."), cette fois sur un champ TOP-LEVEL :
+  // malgré un gabarit JSON explicite citant "planName" en premier ET le
+  // retry-once déjà en place dans generateJson(), le modèle a omis ce champ
+  // deux tentatives de suite en prod (voir "Fix réel : plan généré sans
+  // nom" dans CLAUDE.md). planName n'a pas de sens "null légitime" comme
+  // notes/targetStrengthMinutes — mais c'est un simple libellé, jamais une
+  // donnée physiologique/chiffrée : un nom de repli déterministe
+  // (defaultPlanName, training-plan-types.ts, dérivé de l'objectif
+  // principal déjà choisi par l'athlète) est appliqué côté client plutôt
+  // que de jeter toute une génération multi-semaines coûteuse pour ce seul
+  // champ cosmétique.
+  planName: z.string().nullable().optional().describe('Short plan name, e.g. "Préparation Marmotte 2026". Ne doit normalement jamais être absent — mais null/absent plutôt qu\'omis silencieusement si tu ne peux vraiment pas en proposer un.'),
   // Redéfinit "summary" du socle (withCoachOutputContract) avec un sens plus
   // précis pour ce flow — retour utilisateur : "un paragraphe qui explique
   // les raisons... quelle base il prend pour proposer ce plan... et quelles

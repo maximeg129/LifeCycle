@@ -115,6 +115,21 @@ export function clampPlanWeeks(weeks: number): number {
   return Math.min(MAX_PLAN_WEEKS, Math.max(MIN_PLAN_WEEKS, Math.round(weeks)))
 }
 
+/**
+ * Nom de repli DÉTERMINISTE pour un plan — bug réel : `trainingPlanGeneration`
+ * omettait parfois `planName` (string requis, top-level) même avec gabarit
+ * JSON explicite et après le retry-once de generateJson (voir CLAUDE.md "Fix
+ * réel : plan généré sans nom"). `planName` n'a aucun sens "null légitime"
+ * (contrairement à `notes`/`targetStrengthMinutes`) — mais c'est un simple
+ * libellé dérivable SANS inventer de donnée (contrairement à un chiffre),
+ * donc jeter toute la génération (coûteuse, plusieurs semaines) pour ce seul
+ * champ cosmétique serait disproportionné. Dérivé du nom de l'objectif
+ * principal déjà choisi par l'athlète — jamais une donnée nouvelle.
+ */
+export function defaultPlanName(primaryGoalEventName: string): string {
+  return `Préparation ${primaryGoalEventName}`
+}
+
 export interface PlanWeekSkeleton {
   weekNumber: number
   startDate: string
