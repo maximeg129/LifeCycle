@@ -6391,6 +6391,46 @@ conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`, accès réseau
 bloqué) — le contenu réel des questions de Stella et le succès de l'écriture retour sur Intervals.icu
 restent à confirmer par l'utilisateur au prochain webhook `ACTIVITY_ANALYZED` reçu en prod.
 
+## Bug réel corrigé : toast "Load failed" cryptique — `describeActionDispatchError` ne reconnaissait pas une vraie coupure réseau
+
+Retour utilisateur, capture d'écran à l'appui : un toast "L'IA n'a pas pu analyser la sortie / Load
+failed" en générant une analyse de sortie. "Load failed" n'est ni une erreur `FlowResult` (celles-ci
+remontent déjà un message clair et spécifique, voir `generateJson`) ni l'une des signatures de
+"déploiement périmé" déjà reconnues par `describeActionDispatchError()` (`src/lib/utils.ts`,
+"Server Components render"/"Server Action... was not found") — le message passait donc tel quel,
+brut et incompréhensible pour l'athlète.
+
+**Root cause** — "Load failed" est le message `TypeError` générique de WebKit/Safari pour **tout**
+`fetch()` qui échoue au niveau réseau avant même d'atteindre le serveur (connexion coupée, app
+repassée en arrière-plan en cours de requête — iOS peut suspendre la session réseau quand l'écran se
+verrouille ou que l'onglet passe en arrière-plan, exactement le risque d'une Server Action longue
+comme l'analyse de sortie/la génération de plan) — jamais une erreur applicative. Chrome/Blink dit
+"Failed to fetch" pour EXACTEMENT la même situation, Firefox/Gecko "NetworkError when attempting to
+fetch resource." — trois formulations différentes du même événement selon le moteur du navigateur,
+aucune ne nomme la vraie cause. Un test existant (`utils.test.ts`) qualifiait d'ailleurs à tort
+`new Error('Failed to fetch')` de "message informatif" à faire passer tel quel — la même confusion,
+jamais corrigée jusqu'à ce bug réel.
+
+**Correctif** — `describeActionDispatchError()` reconnaît désormais une deuxième catégorie, distincte
+du "déploiement périmé" : `raw === 'Load failed' || raw === 'Failed to fetch' ||
+raw.includes('NetworkError when attempting to fetch resource')` → un message actionnable ("Connexion
+interrompue pendant la génération (réseau coupé, ou l'app repassée en arrière-plan) — vérifiez votre
+connexion et réessayez.") plutôt que le texte brut incompréhensible. Un seul point de correction,
+hérité par tous les appelants de ce helper partagé (analyse de sortie, Stella, génération de
+plan/séance/semaine, analyse de récupération...) — même discipline "un seul helper, tous les
+appelants héritent du correctif" déjà actée ailleurs dans ce fichier (`bestAverageWatts`,
+`feelToScore`).
+
+**⚠️ Root cause non confirmable avec certitude** (coupure réseau réelle vs. app backgroundée vs.
+autre) — invérifiable depuis ce sandbox (pas de reproduction possible) ; le correctif reste correct
+quelle que soit la cause exacte, puisque les trois partagent la même action utile côté athlète
+(réessayer une fois la connexion/l'app stable).
+
+Tests (`utils.test.ts` — le test existant "Failed to fetch" corrigé pour ne plus illustrer à tort un
+message "informatif" avec exactement la chaîne bug réel, remplacé par une vraie erreur applicative ;
+3 nouveaux pour les 3 signatures réseau WebKit/Chrome/Firefox) — 1199/1199 au total, tsc/eslint/build
+clean.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
