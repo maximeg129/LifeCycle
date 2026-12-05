@@ -517,13 +517,16 @@ export function useRideAnalysis(activityId: string | null) {
       const recentFtpByDate = recentActivities.data
         .filter((a) => a.icu_ftp != null && a.start_date_local)
         .map((a) => ({ date: a.start_date_local!.slice(0, 10), ftp: a.icu_ftp }))
+      const recentModelEFtpByDate = recentActivities.data
+        .filter((a) => a.icu_pm_ftp != null && a.start_date_local)
+        .map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp, intensity: a.icu_intensity }))
       const dataQualityFlags = detectDataQualityFlags({
         watts,
         heartrate,
         cadence,
         recentFtpByDate,
         setFtp: ftp,
-        modelEFtp: activity.icu_pm_ftp,
+        recentModelEFtpByDate,
         referenceDateIso: activityDate,
       })
 

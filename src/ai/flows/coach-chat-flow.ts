@@ -99,6 +99,20 @@ const CoachChatInputSchema = z.object({
   })).optional().describe('The athlete\'s current injuries with their Firestore ids, so update_injury_status can target the right one.'),
   /** Set only when continuing a turn after the caller executed a tool call — see the file header comment. */
   pendingToolRound: CoachChatToolRoundSchema.optional(),
+  /**
+   * Chantier "debrief Stella post-sortie" (voir CLAUDE.md) — présent quand
+   * cette conversation est (ou continue) un debrief automatique pour UNE
+   * sortie précise, déclenché par le webhook Intervals.icu dès qu'une
+   * sortie est analysée. `summaryForPrompt` est déjà entièrement composé
+   * par l'appelant (buildDebriefSummaryForPrompt, ride-debrief-types.ts) —
+   * jamais une donnée brute à reformater ici.
+   */
+  rideDebrief: z.object({
+    activityId: z.string(),
+    activityName: z.string().optional(),
+    date: z.string().describe('yyyy-MM-dd'),
+    summaryForPrompt: z.string(),
+  }).optional().describe('Present when this conversation is (or continues) a post-ride debrief for one specific activity.'),
 }).describe('Input for the coach chat flow.');
 
 export type CoachChatInput = z.infer<typeof CoachChatInputSchema>;
@@ -218,6 +232,27 @@ const recalibratePlanTool: Anthropic.Tool = {
   input_schema: { type: 'object', properties: {} },
 };
 
+const logRideFeedbackTool: Anthropic.Tool = {
+  name: 'log_ride_feedback',
+  description:
+    "Enregistre le retour de l'athlète sur LA SORTIE À DEBRIEFER ci-dessus (debrief post-sortie) — RPE " +
+    "(1-10) et/ou Feel (1=très bien à 5=mauvais, échelle Intervals.icu, jamais inversée) et/ou une note " +
+    "libre. Écrit dans l'app ET met à jour l'activité sur Intervals.icu. N'appelle cet outil QU'une fois " +
+    "que l'athlète a RÉELLEMENT donné au moins une de ces informations dans la conversation — jamais une " +
+    "valeur devinée depuis une phrase vague, et jamais au tout premier message du debrief (celui qui pose " +
+    "les questions) puisque l'athlète n'a encore rien répondu à ce stade.",
+  input_schema: {
+    type: 'object',
+    properties: {
+      activityId: { type: 'string', description: "L'id exact fourni dans SORTIE À DEBRIEFER — jamais un id inventé." },
+      rpe: { type: 'number', description: '1 (très facile) à 10 (effort maximal).' },
+      feel: { type: 'number', description: '1 (très bien) à 5 (mauvais) — échelle Intervals.icu.' },
+      note: { type: 'string', description: "Résumé court et factuel du ressenti de l'athlète (fatigue, douleur, contexte de vie...)." },
+    },
+    required: ['activityId'],
+  },
+};
+
 const COACH_TOOLS: Anthropic.Tool[] = [
   updateGoalTool, addGoalTool, addRememberedFactTool, updateInjuryStatusTool,
   setStrengthTrainingPreferenceTool, setWeeklyAvailabilityTool, recalibratePlanTool,
@@ -249,6 +284,10 @@ export async function coachChat(input: CoachChatInput): Promise<FlowResult<Coach
     contextLines.push(parsedInput.availableInjuries.length > 0
       ? `BLESSURES DISPONIBLES (id à utiliser tel quel avec update_injury_status) :\n${parsedInput.availableInjuries.map((i) => `- [${i.id}] ${i.bodyRegion} (${i.status === 'active' ? 'active' : 'résolue'})`).join('\n')}`
       : 'BLESSURES DISPONIBLES : aucune.');
+  }
+  if (parsedInput.rideDebrief) {
+    const rd = parsedInput.rideDebrief;
+    contextLines.push(`SORTIE À DEBRIEFER [id: ${rd.activityId}] (${rd.date}${rd.activityName ? ` — ${rd.activityName}` : ''}) :\n${rd.summaryForPrompt}`);
   }
 
   const coachContextBlock = parsedInput.coachContext ? `${parsedInput.coachContext}\n\n` : '';
@@ -299,6 +338,26 @@ Actions que tu peux réellement effectuer (via les outils fournis) :
   contenu d'une semaine — ce sont des actions de l'onglet Aujourd'hui (formulaire "Nouveau plan",
   bouton "Régénérer"), pas des outils que tu as ici.
 
+Debrief post-sortie (uniquement quand une "SORTIE À DEBRIEFER" figure dans le contexte ci-dessus) :
+- Si aucune réponse de l'athlète à propos de cette sortie n'apparaît encore dans l'historique de la
+  conversation, c'est l'OUVERTURE du debrief : commence par 1-2 observations concrètes tirées
+  UNIQUEMENT des vraies données listées dans "SORTIE À DEBRIEFER" (jamais une donnée qui n'y figure
+  pas), puis pose 2-3 questions ciblées comme le ferait un coach qui a vraiment regardé la sortie —
+  jamais des questions génériques ("comment ça s'est passé ?") si un signal concret est déjà
+  disponible (fatigue, écart au prévu, anomalie de donnée, intensité...). Si le RPE et/ou le Feel ne
+  sont pas encore connus pour cette sortie, demande-les explicitement en premier (1-10 pour le RPE,
+  1=très bien à 5=mauvais pour le Feel) — ce sont les deux informations qui manquent le plus souvent.
+  N'appelle AUCUN outil à ce stade, y compris log_ride_feedback.
+- Une fois que l'athlète a répondu avec un RPE et/ou un Feel et/ou un commentaire exploitable, appelle
+  log_ride_feedback pour les enregistrer (dans l'app ET sur Intervals.icu) — confirme-le brièvement
+  dans ta réponse suivante plutôt que de laisser l'athlète deviner si c'est pris en compte.
+- Si, à partir de ses réponses et des données fournies, un ajustement des prochains jours te semble
+  utile (réduire l'intensité, du repos, reprogrammer une séance...), PROPOSE-le en langage naturel et
+  renvoie vers le bon geste existant (bouton "Disponibilité", "Reprogrammer" sur la séance manquée,
+  "Recalibrer maintenant") — n'appelle recalibrate_plan/set_weekly_availability de ta propre
+  initiative à l'issue de ce debrief ; utilise-les seulement si l'athlète te le demande explicitement
+  dans la conversation, exactement comme pour toute autre demande de ce type.
+
 Limites importantes :
 - Tu peux discuter d'une séance, donner un avis, expliquer un choix — mais tu ne génères PAS toi-même de
   séance structurée à envoyer sur Intervals.icu ni de plan d'entraînement complet : ce sont les onglets
@@ -323,10 +382,15 @@ Limites importantes :
     });
   }
 
+  // log_ride_feedback n'a de sens (et un activityId à cibler) que pendant
+  // un debrief — jamais exposé en dehors, pour ne jamais laisser le modèle
+  // l'appeler sans contexte réel.
+  const tools = parsedInput.rideDebrief ? [...COACH_TOOLS, logRideFeedbackTool] : COACH_TOOLS;
+
   const result = await invokeCoachConversational({
     flowId: 'coachChat',
     taskSystemPrompt: system,
-    tools: COACH_TOOLS,
+    tools,
     messages,
     maxTokens: 1024,
   });

@@ -133,7 +133,18 @@ export interface IntervalsActivity {
   icu_pm_cp?: number | null;
   icu_pm_w_prime?: number | null;
   icu_pm_p_max?: number | null;
-  /** eFTP du modèle de puissance Intervals.icu — distinct de icu_ftp (FTP réglée par l'athlète), voir detectDataQualityFlags (pro-ride-analysis.ts) pour la comparaison des deux. */
+  /**
+   * ⚠️ eFTP du modèle de puissance Intervals.icu — distinct de icu_ftp (FTP
+   * réglée par l'athlète). Documentation initiale de ce champ CORRIGÉE
+   * (retour utilisateur, confirmé via le forum Intervals.icu — "Power model
+   * now complete") : contrairement à ce qu'on supposait, PAS recalculé
+   * depuis TOUTE la courbe de puissance de l'athlète — dérivé du seul
+   * MEILLEUR EFFORT MAXIMAL de CETTE sortie (modèle Morton 3-paramètres,
+   * effort qualifiant 180s-30min). Un effort court/isolé suffit à gonfler
+   * cette valeur — jamais une estimation stable en soi, voir
+   * detectDataQualityFlags (pro-ride-analysis.ts) qui ne la compare plus
+   * qu'en moyenne sur plusieurs sorties récentes, jamais sur une seule.
+   */
   icu_pm_ftp?: number | null;
   description?: string | null;
 }
@@ -640,6 +651,24 @@ export class IntervalsService {
     return response.json();
   }
 
+  /** Same shape as fetchIntervalsAbsolute(), for the PUT update-activity endpoint (see updateActivity() below). */
+  private async putIntervalsAbsolute<T = unknown>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`https://intervals.icu/api/v1${path}`, {
+      method: 'PUT',
+      headers: {
+        'Authorization': this.authHeader,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      throw new Error(await describeIntervalsError(response));
+    }
+
+    return response.json();
+  }
+
   /** Profil athlète avec CTL/ATL/TSB/FTP actuels (fusionne /athlete et /wellness) */
   async getAthlete(): Promise<IntervalsAthlete> {
     const today = new Date().toISOString().slice(0, 10);
@@ -863,4 +892,39 @@ export class IntervalsService {
     };
     return this.postIntervals<ManualActivityResult>('/activities/manual', body);
   }
+
+  /**
+   * Met à jour une activité DÉJÀ existante — chantier "debrief Stella
+   * post-sortie" (voir CLAUDE.md). PUT /api/v1/activity/{id}, endpoint
+   * top-level comme getActivity()/getActivityStreams() (l'id d'activité est
+   * unique globalement, pas scopé par athlète). Champs confirmés via
+   * plusieurs sources indépendantes (clients MCP tiers/forum, pas la doc
+   * officielle — même limite network-blocked que documentée partout
+   * ailleurs dans ce fichier) : `icu_rpe` (1-10, le champ NATIF Intervals.icu
+   * — jamais `perceived_exertion`, qui ne fait que relayer Strava en
+   * lecture seule, voir bestRpe() plus bas) et `feel` (1-5, 1=Strong/meilleur
+   * — même sens que feelToScore() déjà en place, confirmé une fois via le
+   * forum "API returns inverted 'feel' for activities"). `description`
+   * REMPLACE tout le texte existant côté Intervals.icu (aucun endpoint
+   * d'ajout) — l'appelant doit déjà avoir concaténé au texte actuel
+   * (getActivity().description) s'il veut préserver une note antérieure
+   * plutôt que l'écraser.
+   */
+  async updateActivity(activityId: string, patch: ActivityUpdateInput): Promise<void> {
+    const body: Record<string, unknown> = {};
+    if (patch.icuRpe != null) body.icu_rpe = patch.icuRpe;
+    if (patch.feel != null) body.feel = patch.feel;
+    if (patch.description != null) body.description = patch.description;
+    if (Object.keys(body).length === 0) return;
+    await this.putIntervalsAbsolute(`/activity/${activityId}`, body);
+  }
+}
+
+export interface ActivityUpdateInput {
+  /** 1 (très facile) à 10 (effort maximal). */
+  icuRpe?: number;
+  /** 1 (Strong/meilleur) à 5 (mauvais) — échelle Intervals.icu, voir feelToScore(). */
+  feel?: number;
+  /** Remplace tout le texte existant — voir le commentaire de updateActivity(). */
+  description?: string;
 }

@@ -11,6 +11,8 @@ export interface SessionFeedback {
   rpe?: number // 1-10, "distance par rapport au TTE" — not a vague sensation
   feeling?: FeelingLevel
   motivation?: FeelingLevel
+  /** Note libre — chantier "debrief Stella post-sortie" (voir CLAUDE.md) : un résumé court du ressenti de l'athlète extrait de la conversation, jamais saisi ailleurs dans l'app. */
+  note?: string
   createdAt?: Timestamp
   updatedAt?: unknown
 }
@@ -36,4 +38,20 @@ export function feedbackDocIdForActivity(activityId: string): string {
 /** Firestore docId for a standalone daily check-in (no specific session). */
 export function feedbackDocIdForDay(dayId: string): string {
   return `daily-${dayId}`
+}
+
+/**
+ * Convertit l'échelle Feel 1-5 native d'Intervals.icu (1=Strong/meilleur,
+ * 5=mauvais — même sens que feelToScore(), intervals-api.ts) vers l'échelle
+ * locale à 3 niveaux de cette app. Chantier "debrief Stella post-sortie"
+ * (voir CLAUDE.md) : Stella écrit le Feel qu'elle a obtenu de l'athlète
+ * (échelle Intervals.icu, puisqu'il part aussi vers Intervals.icu via
+ * updateActivity()) dans sessionFeedback, qui n'a jamais connu que
+ * 'bien'/'neutre'/'mauvais' — un seul point de conversion, jamais deux
+ * échelles incompatibles dans la même collection.
+ */
+export function intervalsFeelToFeelingLevel(feel: number): FeelingLevel {
+  if (feel <= 2) return 'bien'
+  if (feel === 3) return 'neutre'
+  return 'mauvais'
 }

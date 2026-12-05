@@ -6220,6 +6220,177 @@ dans ce sandbox (pas d'`ANTHROPIC_API_KEY`) — seuls `defaultWeekRationale`/le 
 (dérivé mécaniquement d'un contrat de sortie déjà produit, jamais du texte libre à deviner) sont
 garantis par construction ; à confirmer par l'utilisateur à la prochaine génération réelle d'un plan.
 
+## Fix réel : confusion eFTP — l'estimation per-ride polluait le signal de divergence FTP
+
+Retour utilisateur : "l'eFTP qui est pris dans l'app depuis intervals est mauvaise, il y a la une
+confusion entre l'eFTP de la sortie = activity eFTP et l'eFTP qui est l'estimation de la ftp par
+intervals. Prendre la mauvaise base fausse toutes les projections." Diagnostic avant tout code
+(`AskUserQuestion`, l'app n'a en réalité qu'UNE seule base pour toutes les projections — `athlete.ftp`,
+le FTP réglé dans les paramètres Intervals.icu — jamais un eFTP par sortie pour ça) : le mauvais
+chiffre pointé par l'utilisateur est "le signal ponctuel dans l'analyse IA d'une sortie" — le
+"eftp-divergence" de `detectDataQualityFlags` (`pro-ride-analysis.ts`), qui comparait `icu_pm_ftp`
+d'UNE SEULE sortie au FTP réglé.
+
+**Root cause, confirmée via le forum Intervals.icu** (`WebSearch`, même technique déjà établie
+plusieurs fois dans ce fichier pour contourner le réseau bloqué vers intervals.icu) — le fil
+"Power model now complete" dit explicitement que `icu_pm_ftp`/`icu_pm_cp`/`icu_pm_w_prime` sur une
+activité "come from the best maximal effort on that ride, not from the whole ride's power curve"
+(modèle Morton 3-paramètres, effort qualifiant de 180s à 30min) — l'inverse de ce que le commentaire
+de code affirmait jusqu'ici ("recalculé en continu depuis TOUTE la courbe de puissance de
+l'athlète"). Un effort court suffit à gonfler cette estimation : comparer UNE sortie à la FTP réglée
+pouvait donc déclencher une fausse alerte "zones désajustées" depuis une simple relance ponctuelle
+dans une sortie par ailleurs facile — exactement le bug rapporté. L'eFTP athlète STABLE (l'estimation
+réelle d'Intervals.icu, calculée sur une fenêtre choisie via leur page `/power`) est un calcul
+distinct dont le champ/endpoint API exact n'a pas pu être confirmé (même limite réseau documentée
+partout ailleurs dans ce fichier).
+
+**Correctif — même discipline que `windowedTrendSignal` (HRV/FC repos) : seule une MOYENNE sur
+plusieurs sorties récentes compte, jamais un point isolé.** `DataQualityInput.modelEFtp` (un seul
+nombre) remplacé par `recentModelEFtpByDate` (liste `{date, eftp}`, même fenêtre déjà fetchée pour
+`recentFtpByDate`/l'historique 28-90j — aucun nouveau fetch). `EFTP_TREND_MIN_POINTS = 3` (convention
+produit) : en dessous, une seule relance peut encore dominer la moyenne. Message reformulé pour ne
+plus affirmer "zones désajustées" (jugement trop fort pour un signal qui reste une moyenne
+approximative) mais "un retest FTP pourrait être pertinent" — cohérent avec le flag `stale-ftp`
+voisin. Wiré dans `use-ride-analysis.ts` ET le webhook (même source `recentActivities` déjà en main
+des deux côtés). Commentaire de `icu_pm_ftp` (`intervals-api.ts`) corrigé pour citer la vraie
+sémantique confirmée.
+
+Tests (`pro-ride-analysis.test.ts`, les anciens tests `modelEFtp` réécrits + 3 nouveaux : jamais de
+flag depuis une seule sortie bruitée même large, pas de flag si la moyenne ne diverge pas vraiment,
+les points `null` ignorés pour le seuil minimum) — 1194/1194 au total, tsc/eslint/build clean.
+
+## Fix réel, suite directe : l'eFTP per-ride n'est fiable que sur un test/une sortie exigeante de bout en bout
+
+Retour utilisateur, juste après le correctif ci-dessus : "Je suis pas sûr que le signal eFTP de la
+sortie soit important; je pense qu'il peut seulement être utilisé lors d'un test ou d'une très
+grosse session." Moyenner sur plusieurs sorties (le correctif précédent) règle le BRUIT — une seule
+relance isolée ne domine plus la moyenne — mais ne règle pas la PERTINENCE, exactement le point
+soulevé ici : même répété sur 3 sorties, un effort qualifiant de ~3min (bas de la fourchette
+180s-30min confirmée via le forum) noyé dans une sortie par ailleurs facile reste un signal VO2max,
+pas une approximation de seuil — l'inclure dans la moyenne, même plusieurs fois, reste trompeur.
+
+**`EFTP_QUALIFYING_RIDE_IF_MIN = 0.85`** (`pro-ride-analysis.ts`, convention produit documentée
+comme telle — pas sourcée) — chaque point de `recentModelEFtpByDate` porte désormais aussi
+`intensity` (`icu_intensity`, l'IF de TOUTE la sortie, déjà chargé pour `classifyIntensityDistribution`
+juste au-dessus dans ce même fichier) ; seules les sorties dont l'IF de bout en bout atteint ce
+seuil comptent dans la moyenne et vers `EFTP_TREND_MIN_POINTS`. Un IF élevé sur l'ensemble de la
+sortie signifie que l'effort qui a produit l'estimation dominait réellement la sortie — un vrai
+test FTP dédié, une course, ou une sortie/séance d'intervalles exigeante de bout en bout — exactement
+"un test ou une très grosse session" demandé, opérationnalisé depuis une donnée déjà en main plutôt
+qu'un nouveau fetch ou une classification de texte libre (même discipline "jamais de keyword-matching
+fragile pour une donnée qui alimente un calcul" que `isReimportedStrengthActivityType`, voir plus
+haut dans ce fichier — un nom d'activité contenant "test" aurait été le pari le plus simple mais le
+moins fiable). Seuil choisi dans la même fourchette que `INTENSITY_LOW_IF_MAX`/
+`INTENSITY_MODERATE_IF_MAX` (0.8/1.0, juste au-dessus dans le fichier) sans les réutiliser
+directement : celles-ci classent la répartition d'une SEMAINE de charge (un but différent), ce
+nouveau seuil décide si UNE sortie a été assez exigeante de bout en bout. Une sortie sans `intensity`
+connu est exclue plutôt que comptée par défaut — même discipline "jamais une donnée manquante
+traitée comme favorable" que le reste de ce fichier. `use-ride-analysis.ts`/`webhook/route.ts`
+héritent du correctif en passant simplement `intensity: a.icu_intensity` au point déjà construit
+pour chaque sortie — aucun nouveau fetch des deux côtés, le champ est déjà chargé pour le calcul de
+`intensityDistribution7d/28d` juste à côté.
+
+Tests (`pro-ride-analysis.test.ts`, 2 nouveaux : une sortie à eFTP très divergent mais IF bas
+(brève relance noyée dans du facile) n'est jamais comptée même avec assez de points et une vraie
+divergence numérique ; un mélange de sorties qualifiantes/non-qualifiantes ne retient que les
+premières pour la moyenne ET le seuil minimum de points — les 5 tests existants mis à jour pour
+porter `intensity`) — 1196/1196 au total, tsc/eslint/build clean. Comme pour le correctif
+précédent, invérifiable en conditions réelles depuis ce sandbox (accès réseau à intervals.icu
+bloqué) — à confirmer par l'utilisateur à la prochaine analyse réelle d'une sortie.
+
+## Debrief Stella post-sortie — questions de coach automatiques + retour vers Intervals.icu
+
+Retour utilisateur, même message que le fix eFTP ci-dessus : "je me demandais si on ne pourrait pas
+avoir un mécanisme de feedback du cycliste avec Stella après chaque sortie pour lui poser les
+questions qu'un coach poserait et qui l'aiderait à faire une bonne analyse de la sortie et une
+proposition si nécessaire du plan des prochains jours." Quatre `AskUserQuestion` tranchées avant tout
+code (option recommandée retenue aux trois premières) : (1) déclenchement **automatique, proactif**
+(webhook déjà en place, voir chantier B2) plutôt que manuel ; (2) à l'issue du debrief, Stella
+**propose seulement** un ajustement du plan — jamais une écriture automatique depuis cette
+conversation, l'athlète valide via les gestes existants (Disponibilité/Reprogrammer/Recalibrer
+maintenant) ; (3) le debrief **vient en complément** du RPE rapide existant (`QuickFeedbackButton`),
+jamais un remplacement ; (4) réponse libre de l'utilisateur sur la relation au RPE — "les données
+écrites dans l'app peuvent être retournées dans intervals en mettant à jour le RPE et feelings et
+pourquoi pas rajouter une note" : le debrief doit donc ÉCRIRE sur Intervals.icu, pas seulement dans
+l'app.
+
+**`IntervalsService.updateActivity()`** (`intervals-api.ts`) — nouvelle méthode, `PUT /api/v1/
+activity/{id}` (endpoint top-level comme `getActivity()`). Champs confirmés via plusieurs sources
+indépendantes (clients MCP tiers/forum, `WebSearch` — doc officielle bloquée comme partout ailleurs
+dans ce fichier) : `icu_rpe` (1-10, le champ natif Intervals.icu — jamais `perceived_exertion`, qui
+ne fait que relayer Strava en lecture seule) et `feel` (1-5, 1=Strong/meilleur — même sens que
+`feelToScore()` déjà en place, confirmé via le même fil de forum "API returns inverted 'feel'" qui
+avait déjà motivé un correctif antérieur). `description` **REMPLACE** tout le texte existant côté
+Intervals.icu (aucun endpoint d'ajout) — l'appelant doit donc relire le texte actuel avant d'écrire
+une note, même convention `"\n\nNotes : ..."` que `exportLog()` (export muscu→Intervals.icu). Nouvelle
+route `PUT /api/intervals/activities/[id]` (même convention de sécurité que le reste de
+`/api/intervals/*` — identifiants fournis par l'appelant, jamais vérifiés, risque déjà accepté et
+documenté dans l'audit sécurité).
+
+**Déclenchement automatique** (`/api/intervals/webhook/route.ts`, `postRideDebriefOpening()`) — après
+la persistance de `rideAnalyses/{activityId}` (jamais avant, jamais si elle échoue), best-effort et
+jamais fatal pour l'événement webhook. `buildDebriefSummaryForPrompt()` (nouveau fichier pur/testé,
+`ride-debrief-types.ts`) compose un résumé compact et honnête à partir de données déjà calculées dans
+cette même requête (durée/distance/puissance/charge/IF, RPE/Feel déjà connus ou non, `headline` de
+l'analyse, respect des intervalles, score de compliance au plan, flags de qualité de donnée) — jamais
+une interprétation inventée. Un message "kickoff" synthétique (jamais persisté lui-même) est envoyé à
+`coachChat` (le flow Stella, importé et appelé directement depuis cette route serveur — même patron
+déjà en place pour `rideAnalysis` dans ce même fichier) avec ce résumé dans un nouveau champ
+`rideDebrief`. Seule la réponse texte de Stella rejoint le vrai historique (`coachChatMessages`, écrit
+via Admin SDK avec un vrai `Timestamp` — pas une string, pour s'interclasser correctement avec les
+écritures client dans la requête `orderBy('createdAt')`). Une notification push invite l'athlète à
+ouvrir Stella (`url: '/cycling?openStella=1'`).
+
+**`coach-chat-flow.ts`** — nouveau champ d'input optionnel `rideDebrief` (`activityId`/`activityName`/
+`date`/`summaryForPrompt`, déjà composé par l'appelant) ; nouveau tool `log_ride_feedback`
+(activityId/rpe/feel/note), exposé UNIQUEMENT quand `rideDebrief` est présent (jamais orphelin sans
+contexte réel à cibler). Règle de prompt dédiée : à l'ouverture (aucune réponse de l'athlète encore
+dans l'historique), 1-2 observations concrètes tirées EXCLUSIVEMENT de "SORTIE À DEBRIEFER" puis 2-3
+questions ciblées (RPE/Feel en priorité s'ils manquent) — aucun appel d'outil à ce stade ; une fois
+l'athlète répondu, `log_ride_feedback` peut être appelé ; un ajustement de plan suggéré reste une
+PROPOSITION en langage naturel, `recalibrate_plan`/`set_weekly_availability` ne sont utilisés que sur
+demande explicite de l'athlète dans la conversation — jamais de la propre initiative de Stella à
+l'issue du debrief (exactement la décision 2 ci-dessus).
+
+**Continuation côté client** (`use-coach-chat.ts`) — `coachMemory/activeDebrief` (nouveau doc
+singleton, même patron "un doc par préoccupation" que `coachMemory/lifestyle`/`facts` — déjà couvert
+par le balayage générique de cette collection pour l'export/suppression de compte, aucun changement
+nécessaire à `TOP_LEVEL_COLLECTIONS`) : posé par le webhook à l'ouverture, lu ici pour que CHAQUE
+message suivant de l'athlète continue de porter le contexte structuré de cette même sortie (même
+discipline que `availableGoals`/`availableInjuries` — un id explicite plutôt que de compter sur le
+modèle pour le retrouver dans son propre historique). Supprimé dès que `log_ride_feedback` réussit —
+le debrief est alors résolu, la conversation peut continuer sans que ce contexte s'impose à chaque
+message suivant.
+
+**`log_ride_feedback` (exécution, `executeToolCall`)** — écrit `sessionFeedback/{activityId}` (RPE
+direct, Feel converti via `intervalsFeelToFeelingLevel()` — nouvelle fonction pure/testée,
+`session-feedback-types.ts` — depuis l'échelle Intervals.icu 1-5 vers l'échelle locale à 3 niveaux
+`bien`/`neutre`/`mauvais`, un seul point de conversion pour ne jamais faire coexister deux échelles
+incompatibles dans la même collection ; `note?: string`, nouveau champ optionnel sur `SessionFeedback`)
+PUIS, best-effort, relit la description existante de l'activité (GET) et la met à jour sur
+Intervals.icu (PUT, RPE/Feel/note concaténée) — un échec de cette seconde étape ne fait jamais échouer
+le tool dans son ensemble (l'enregistrement local a déjà réussi), le `tool_result` reste honnête sur
+ce qui a réellement été écrit.
+
+**`?openStella=1` — nouveau deep-link** (`sidebar.tsx`) — Stella n'a plus sa propre page (bouton
+flottant partout, voir "Coach : un seul onglet" plus haut) ; `StellaDeepLinkListener` (même patron
+`useSearchParams()` + `Suspense` dédié que `coach/page.tsx`, pour ne pas faire basculer toute la nav —
+montée sur CHAQUE page authentifiée — en rendu client pur) ouvre le `Sheet` Stella puis nettoie le
+paramètre (`router.replace`) pour qu'un rechargement ne le rouvre pas indéfiniment — même discipline
+que la consommation du fragment OAuth Strava.
+
+**Portée volontairement limitée, consciemment différée** — le debrief ne couvre que les sorties
+VÉLO passées par le webhook (`ACTIVITY_ANALYZED`), pas les séances de musculation (qui ont déjà leur
+propre analyse automatique, `StrengthAnalysisDialog`, sans équivalent "questions de coach" pour
+l'instant) ; pas de bouton manuel pour redéclencher un debrief sur une sortie plus ancienne (cohérent
+avec la décision 1 ci-dessus — automatique uniquement).
+
+Tests (`ride-debrief-types.test.ts`, nouveau, 6 tests ; `session-feedback-types.test.ts`, 3 nouveaux
+pour `intervalsFeelToFeelingLevel`) — 1194/1194 au total, tsc/eslint/build clean. Invérifiable en
+conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`, accès réseau à intervals.icu
+bloqué) — le contenu réel des questions de Stella et le succès de l'écriture retour sur Intervals.icu
+restent à confirmer par l'utilisateur au prochain webhook `ACTIVITY_ANALYZED` reçu en prod.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

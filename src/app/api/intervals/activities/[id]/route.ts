@@ -60,3 +60,42 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
   return NextResponse.json({ activity, streams, streamsError })
 }
+
+/**
+ * Écrit RPE/Feel/note sur une activité déjà existante — chantier "debrief
+ * Stella post-sortie" (voir CLAUDE.md). Même convention de sécurité que le
+ * reste de /api/intervals/* : identifiants fournis par l'appelant, jamais
+ * vérifiés contre un compte LifeCycle (posture déjà acceptée et documentée,
+ * voir l'audit sécurité dans CLAUDE.md) — cette route ne peut agir que sur
+ * le compte Intervals.icu dont l'appelant possède déjà la clé API.
+ */
+export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const athleteId = request.headers.get('x-intervals-athlete-id')
+  const apiKey = request.headers.get('x-intervals-api-key')
+
+  if (!athleteId || !apiKey) {
+    return NextResponse.json({ error: 'Missing credentials' }, { status: 401 })
+  }
+
+  const { id } = await params
+  if (!id) {
+    return NextResponse.json({ error: 'Missing activity id' }, { status: 400 })
+  }
+
+  let patch: { icuRpe?: number; feel?: number; description?: string }
+  try {
+    patch = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  }
+
+  const service = new IntervalsService(athleteId, apiKey)
+  try {
+    await service.updateActivity(id, patch)
+  } catch (e) {
+    const message = e instanceof Error ? e.message : 'Unknown error'
+    return NextResponse.json({ error: `updateActivity: ${message}` }, { status: 502 })
+  }
+
+  return NextResponse.json({ ok: true })
+}
