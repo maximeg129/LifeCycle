@@ -14,7 +14,7 @@
  */
 
 import { z } from 'zod';
-import { type FlowResult, COACH_ANALYSIS_MODEL } from '@/ai/anthropic';
+import { type FlowResult } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { parseStructuredWorkoutProfile } from '@/components/cycling/plan-calendar-types';
@@ -697,7 +697,6 @@ Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre tex
       // réponse tronquée). 16000 donne de la marge dès le premier essai ;
       // l'escalade automatique de generateJson() couvre le résidu.
       maxTokens: 16000,
-      model: COACH_ANALYSIS_MODEL,
     });
   } catch (e) {
     console.error('[rideAnalysis] failed:', e);

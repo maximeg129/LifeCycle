@@ -9,25 +9,17 @@ import { z } from 'zod'
 export const anthropic = new Anthropic()
 
 /**
- * All flows in this app are short, low-volume, personal-use calls — Haiku
- * 4.5 is plenty capable for structured JSON generation and vision, at a
- * fraction of the cost of the Opus/Sonnet tiers. A flow can override this
- * per call via `GenerateJsonParams.model` (see `rideAnalysis`/
- * `strengthSessionAnalysis` — retour utilisateur : "est il possible de
- * passer sur sonnet 5 pour l'analyse du coach" — un modèle plus capable
- * pour les deux flows d'analyse post-séance, jamais pour la génération de
- * plan/séance quotidienne, non demandées).
+ * Retour utilisateur : d'abord réservé à `rideAnalysis`/
+ * `strengthSessionAnalysis` ("passer sur sonnet 5 pour l'analyse du
+ * coach"), puis étendu explicitement à TOUS les flows ("move all to
+ * sonnet") — plus de distinction haiku/sonnet par flow, tous les appels
+ * Claude de l'app (génération de plan/séance quotidienne, chat Stella,
+ * analyses post-séance, vision...) tournent désormais sur Sonnet 5. Un flow
+ * peut toujours surcharger ce défaut au cas par cas via
+ * `GenerateJsonParams.model` (le mécanisme reste en place, simplement inutilisé
+ * pour l'instant — aucun flow n'a besoin d'un modèle différent du défaut).
  */
-export const CLAUDE_MODEL = 'claude-haiku-4-5'
-
-/**
- * Retour utilisateur explicite : "est il possible de passer sur sonnet 5
- * pour l'analyse du coach." Modèle plus capable, réservé aux deux flows qui
- * RELISENT une séance déjà réalisée en profondeur (`rideAnalysis`,
- * `strengthSessionAnalysis`) — jamais la génération quotidienne de plan/
- * séance (coût/latence par appel bien plus élevés, non demandé ici).
- */
-export const COACH_ANALYSIS_MODEL = 'claude-sonnet-5'
+export const CLAUDE_MODEL = 'claude-sonnet-5'
 
 interface GenerateJsonParams {
   system: string

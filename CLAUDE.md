@@ -12,7 +12,7 @@
 | UI | React 19 + Tailwind CSS + shadcn/ui (Radix UI) |
 | Icônes | lucide-react |
 | Backend | Firebase (Auth + Firestore) |
-| IA | Claude (`@anthropic-ai/sdk`, modèle `claude-haiku-4-5`) |
+| IA | Claude (`@anthropic-ai/sdk`, modèle `claude-sonnet-5`) |
 | Charts | Recharts |
 | Dates | date-fns avec locale `fr` |
 | Validation | Zod (schémas des flows IA) — les formulaires de dialogue utilisent `FormData` brut + validation manuelle, pas react-hook-form (dépendance présente, câblée uniquement dans le primitif shadcn `ui/form.tsx`, jamais importée ailleurs — voir AUDIT.md) |
@@ -6621,6 +6621,45 @@ chemin client, vérifié par lecture de code côte à côte) mais le comportemen
 (respecte-t-il la nouvelle règle de citation stricte ? Sonnet 5 corrige-t-il vraiment ce biais ?)
 reste à confirmer par l'utilisateur au prochain webhook `ACTIVITY_ANALYZED` reçu en prod.
 
+## Passage à Sonnet 5 pour TOUS les flows
+
+Retour utilisateur, juste après le correctif ci-dessus qui réservait Sonnet 5 à `rideAnalysis`/
+`strengthSessionAnalysis` : "move all to sonnet." Renverse consciemment la portée volontairement
+limitée actée dans la section précédente ("jamais `dailyWorkoutRecommendation`/
+`trainingPlanGeneration`/`planWeekSessions`/`coachChat`/`dailyStrengthRecommendation`/
+`recoveryInsight`, non demandés ici") — l'utilisateur demande maintenant explicitement l'inverse.
+
+**`CLAUDE_MODEL` (`anthropic.ts`) passe directement de `claude-haiku-4-5` à `claude-sonnet-5`** —
+plus simple et plus honnête que de garder deux constantes (`CLAUDE_MODEL`/`COACH_ANALYSIS_MODEL`)
+pointant désormais vers la même valeur : `COACH_ANALYSIS_MODEL` est supprimée, avec ses deux seuls
+appelants (`ride-analysis-flow.ts`/`strength-session-analysis-flow.ts`, qui passaient
+`model: COACH_ANALYSIS_MODEL` explicitement) revenus au défaut implicite — comportement identique
+pour ces deux flows (toujours Sonnet 5), mais TOUS les autres flows (`dailyWorkoutRecommendation`,
+`trainingPlanGeneration`, `planWeekSessions`, `dailyStrengthRecommendation`, `coachChat`,
+`recoveryInsight`, `sessionLocationAdjustment`, `rollingWindowAdjustment`,
+`cyclingOutfitRecommendation`, `identifyPlant`) en héritent aussi, puisqu'ils ne spécifiaient jamais
+de `model` eux-mêmes — un seul point de changement, tous les appelants en bénéficient (même
+discipline "un seul helper, tous les appelants héritent du correctif" déjà actée ailleurs dans ce
+fichier pour `bestAverageWatts`/`feelToScore`). `invokeCoachConversational()` (`coachChat`) reste
+câblé sur `CLAUDE_MODEL` sans son propre paramètre `model` — il bascule donc lui aussi sur Sonnet 5
+automatiquement, sans changement de code dans ce fichier.
+
+**Le mécanisme de surcharge par flow (`GenerateJsonParams.model`/`InvokeCoachJsonParams.model`)
+reste en place, simplement inutilisé pour l'instant** — aucun flow n'a plus besoin d'un modèle
+différent du défaut maintenant que le défaut lui-même est Sonnet 5, mais retirer le mécanisme
+reviendrait à reconstruire la même chose si un futur besoin de différenciation par flow (coût/
+latence sur un flow à fort volume, par exemple) se présentait.
+
+**Coût/latence — compromis assumé, pas mesuré dans ce sandbox** : Sonnet 5 est plus cher et plus
+lent par appel que Haiku 4.5, y compris maintenant pour les flows à cadence plus élevée
+(génération quotidienne de séance/plan, chat Stella) qui n'avaient pas motivé la demande initiale —
+accepté explicitement par l'utilisateur en demandant "tout" plutôt qu'une extension ciblée.
+
+Aucune nouvelle logique pure, aucun test touché (changement de constante + câblage uniquement) —
+1207/1207 tests inchangés, tsc/eslint/build clean. **Invérifiable en conditions réelles depuis ce
+sandbox** (pas d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à son prochain usage réel de
+n'importe quel flow coach.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
@@ -6895,8 +6934,8 @@ limite de 15 Mo.
 
 Les flows sont dans `src/ai/flows/` et s'appellent côté client via des Server Actions Next.js
 (fonctions `'use server'` important directement, pas d'abstraction Genkit). Chaque flow appelle
-`@anthropic-ai/sdk` via le client partagé `src/ai/anthropic.ts` (modèle `claude-haiku-4-5`,
-suffisant et peu coûteux pour ces usages perso). Le helper `generateJson(schema, { system, messages })`
+`@anthropic-ai/sdk` via le client partagé `src/ai/anthropic.ts` (modèle `claude-sonnet-5` — voir
+section juste en dessous, "Passage à Sonnet 5 pour tous les flows"). Le helper `generateJson(schema, { system, messages })`
 demande une réponse JSON pure à Claude et la valide avec Zod — pattern uniforme utilisé par 6 des
 7 flows (tous sauf `coachChat`, texte brut) plutôt que `output_config.format`.
 

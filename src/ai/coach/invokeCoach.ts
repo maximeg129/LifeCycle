@@ -38,7 +38,7 @@ interface InvokeCoachJsonParams {
   taskSystemPrompt: string
   messages: Anthropic.MessageParam[]
   maxTokens?: number
-  /** Surcharge `CLAUDE_MODEL` pour ce flow — voir le commentaire de `CLAUDE_MODEL` (anthropic.ts). Utilisé par `rideAnalysis`/`strengthSessionAnalysis` (retour utilisateur : "passer sur sonnet 5 pour l'analyse du coach"). */
+  /** Surcharge `CLAUDE_MODEL` (déjà `claude-sonnet-5` par défaut depuis "move all to sonnet", voir anthropic.ts) pour ce flow précis — mécanisme conservé mais non utilisé par aucun flow actuellement. */
   model?: string
 }
 
