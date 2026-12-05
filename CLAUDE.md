@@ -6516,6 +6516,54 @@ invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY
 Intervals.icu bloqué) — à confirmer par l'utilisateur à la prochaine analyse réelle d'une sortie,
 particulièrement une avec au moins un record de puissance personnel déjà saisi.
 
+## Bug réel corrigé : "La réponse de l'IA n'était pas un JSON valide" — réponse tronquée par `max_tokens`, pas une erreur de forme
+
+Retour utilisateur, capture d'écran à l'appui : "L'IA n'a pas pu analyser la sortie / La réponse de
+l'IA n'était pas un JSON valide." **Distinct de tous les bugs "Required"/"Expected number, received
+null" déjà documentés plusieurs fois dans ce fichier** (`restSeconds`/`repsMin`/`repsMax`/
+`sessionLocationAdjustment`/`notes`/`targetStrengthMinutes`/`planName`/`headline`) : ceux-ci
+échouent dans `schema.safeParse(parsed)` — un JSON SYNTAXIQUEMENT VALIDE auquel il manque ou dont
+un champ est mal typé. Ici, c'est `JSON.parse(jsonMatch[0])` lui-même qui échoue (`generateJson()`,
+`src/ai/anthropic.ts`) — la réponse n'est même pas un objet JSON bien formé, une famille de bug
+jamais encore rencontrée dans ce fichier.
+
+**Diagnostic** — `rideAnalysis` (`ride-analysis-flow.ts`) porte le plus gros schéma de sortie de
+toute l'app : 8 sections `coachDetail` (chacune `findings`+`metrics`), plus `narrative` (2-4
+paragraphes), `flags`, `recommendations`, `questionsForAthlete`, `missingData`, `sessionScore`,
+`headline`, en plus du socle de contrat (`verdict`/`summary`/`recommendation`/`reasons`/
+`uncertainty`). Ce flow appelait `generateJson` avec `maxTokens: 8192` — une réponse suffisamment
+détaillée (une sortie riche en données, beaucoup à dire sur chacun des 8 axes) peut dépasser cette
+limite, coupant la réponse en plein milieu d'une chaîne ou d'un tableau JSON encore ouvert : le
+texte matché par la regex `/\{[\s\S]*\}/` reste alors syntaxiquement incomplet, et `JSON.parse`
+échoue logiquement — jamais un défaut du modèle lui-même. Confirmé via recherche web : `claude-
+haiku-4-5` supporte jusqu'à **64k tokens de sortie** via l'API Messages — `8192` était une limite
+produit arbitraire, bien en deçà de ce que le modèle permet, pas une contrainte du modèle.
+
+**Pourquoi un simple retry (déjà en place, `MAX_JSON_ATTEMPTS = 2`) ne suffit pas pour CE cas** —
+contrairement à un champ omis par échantillonnage stochastique (le bug "Required", où retenter la
+MÊME requête a de bonnes chances de donner un résultat différent), une troncature par `max_tokens`
+est quasi-déterministe : la réponse s'arrête structurellement au même endroit à chaque tentative
+tant que la limite de tokens reste identique. Retenter sans rien changer aurait très probablement
+échoué deux fois de la même façon.
+
+**Correctif, dans `generateJson()` (bénéfice partagé par les 8 flows de l'app, même discipline que
+le retry-once déjà en place)** — `response.stop_reason === 'max_tokens'` est vérifié EXPLICITEMENT,
+AVANT même de chercher du JSON dans le texte (un signal déterministe de l'API, jamais une
+supposition sur le contenu) : si vrai, le prochain essai **double** la limite de tokens
+(`escalateMaxTokens()`, nouvelle fonction pure/testée) plutôt que de la garder identique — plafonné
+à `MAX_JSON_TOKENS_CEILING = 32000` (convention produit choisie par prudence coût/latence, pas la
+vraie limite du modèle, qui va jusqu'à 64k). `rideAnalysis` lui-même voit sa limite de DÉPART
+remontée de `8192` à `16000` — pour que le premier essai ait déjà de la marge sur ce schéma
+particulièrement volumineux, l'escalade automatique ne couvrant que le résidu.
+
+Tests (`anthropic.test.ts`, nouveau, 4 tests pour `escalateMaxTokens` — doublement simple, plafond
+respecté même si le doublement le dépasserait, plafond par défaut, stabilité une fois au plafond) —
+1207/1207 au total, tsc/eslint/build clean. Comme pour `generateJson()` dans son ensemble (qui
+appelle l'API Claude réelle, sans mock dans ce projet), le comportement de troncature/escalade
+lui-même reste invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`) —
+seule la fonction pure d'escalade est garantie par construction ; à confirmer par l'utilisateur à la
+prochaine analyse d'une sortie riche en données.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

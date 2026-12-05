@@ -66,12 +66,50 @@ export type FlowResult<T> = { ok: true; data: T } | { ok: false; error: string }
  * final cite désormais aussi le chemin du champ fautif (`issues[0].path`),
  * pas seulement son message générique ("Required") — pour qu'une prochaine
  * occurrence soit diagnosticable sans deviner.
+ *
+ * ⚠️ Bug réel corrigé : "La réponse de l'IA n'était pas un JSON valide" sur
+ * `rideAnalysis` (capture d'écran utilisateur) — DISTINCT du cas ci-dessus :
+ * là, `schema.safeParse` échoue sur du JSON SYNTAXIQUEMENT VALIDE (un champ
+ * manquant/mal typé) ; ici, `JSON.parse` lui-même échoue — la réponse n'est
+ * même pas un JSON bien formé. Root cause la plus probable pour CE flow en
+ * particulier : son schéma de sortie est le plus gros de toute l'app (8
+ * sections `coachDetail`, chacune `findings`+`metrics`, plus `narrative`/
+ * `flags`/`recommendations`...) — avec `maxTokens: 8192`, une réponse
+ * suffisamment détaillée peut être TRONQUÉE par l'API avant sa fermeture
+ * JSON, laissant un objet syntaxiquement incomplet (ex. une chaîne ou un
+ * tableau jamais refermés) que `JSON.parse` rejette logiquement. Confirmé
+ * côté modèle : `claude-haiku-4-5` supporte jusqu'à 64k tokens de sortie via
+ * l'API Messages — `maxTokens: 8192` sur ce flow était une limite produit
+ * bien en deçà de ce que le modèle permet, pas une contrainte du modèle
+ * lui-même. Une réponse tronquée n'est PAS un défaut d'échantillonnage
+ * (contrairement au cas "Required" ci-dessus) : retenter avec la MÊME
+ * limite de tokens reproduirait très probablement la même coupure au même
+ * endroit — `response.stop_reason === 'max_tokens'` est un signal
+ * déterministe (pas une supposition sur le contenu du texte), vérifié AVANT
+ * même de chercher du JSON dans la réponse, qui déclenche une escalade
+ * (`escalateMaxTokens`, jamais au-delà de `MAX_JSON_TOKENS_CEILING` — une
+ * convention produit, pas la vraie limite du modèle) plutôt qu'un simple
+ * retry à l'identique.
  */
+const MAX_JSON_TOKENS_CEILING = 32000
+
+/**
+ * Double la limite de tokens de sortie après une réponse tronquée par
+ * `max_tokens` — jamais au-delà de `ceiling`, même si le modèle supporte
+ * davantage (64k pour claude-haiku-4-5) : une escalade bornée reste un
+ * compromis coût/latence raisonnable plutôt qu'un saut direct au maximum du
+ * modèle dès la première troncature.
+ */
+export function escalateMaxTokens(current: number, ceiling: number = MAX_JSON_TOKENS_CEILING): number {
+  return Math.min(current * 2, ceiling)
+}
+
 export async function generateJson<T extends z.ZodTypeAny>(
   schema: T,
   { system, messages, maxTokens = 4096 }: GenerateJsonParams
 ): Promise<FlowResult<z.infer<T>>> {
   const MAX_JSON_ATTEMPTS = 2
+  let currentMaxTokens = maxTokens
   let lastError = 'Erreur inconnue.'
 
   for (let attempt = 1; attempt <= MAX_JSON_ATTEMPTS; attempt++) {
@@ -79,7 +117,7 @@ export async function generateJson<T extends z.ZodTypeAny>(
     try {
       response = await anthropic.messages.create({
         model: CLAUDE_MODEL,
-        max_tokens: maxTokens,
+        max_tokens: currentMaxTokens,
         system,
         messages,
       })
@@ -88,6 +126,13 @@ export async function generateJson<T extends z.ZodTypeAny>(
       // Échec de l'appel lui-même (réseau/auth/quota) — jamais retenté ici,
       // voir le commentaire de tête.
       return { ok: false, error: e instanceof Error ? e.message : "Erreur inconnue lors de l'appel à l'IA." }
+    }
+
+    if (response.stop_reason === 'max_tokens') {
+      console.error(`[generateJson] attempt ${attempt}/${MAX_JSON_ATTEMPTS}: response truncated at max_tokens=${currentMaxTokens} before completion.`)
+      lastError = "La réponse de l'IA a été coupée avant la fin (trop longue pour la limite actuelle)."
+      currentMaxTokens = escalateMaxTokens(currentMaxTokens)
+      continue
     }
 
     const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === 'text')
