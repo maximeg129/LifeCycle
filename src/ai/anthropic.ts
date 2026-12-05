@@ -11,14 +11,30 @@ export const anthropic = new Anthropic()
 /**
  * All flows in this app are short, low-volume, personal-use calls — Haiku
  * 4.5 is plenty capable for structured JSON generation and vision, at a
- * fraction of the cost of the Opus/Sonnet tiers.
+ * fraction of the cost of the Opus/Sonnet tiers. A flow can override this
+ * per call via `GenerateJsonParams.model` (see `rideAnalysis`/
+ * `strengthSessionAnalysis` — retour utilisateur : "est il possible de
+ * passer sur sonnet 5 pour l'analyse du coach" — un modèle plus capable
+ * pour les deux flows d'analyse post-séance, jamais pour la génération de
+ * plan/séance quotidienne, non demandées).
  */
 export const CLAUDE_MODEL = 'claude-haiku-4-5'
+
+/**
+ * Retour utilisateur explicite : "est il possible de passer sur sonnet 5
+ * pour l'analyse du coach." Modèle plus capable, réservé aux deux flows qui
+ * RELISENT une séance déjà réalisée en profondeur (`rideAnalysis`,
+ * `strengthSessionAnalysis`) — jamais la génération quotidienne de plan/
+ * séance (coût/latence par appel bien plus élevés, non demandé ici).
+ */
+export const COACH_ANALYSIS_MODEL = 'claude-sonnet-5'
 
 interface GenerateJsonParams {
   system: string
   messages: Anthropic.MessageParam[]
   maxTokens?: number
+  /** Surcharge `CLAUDE_MODEL` pour cet appel — voir le commentaire de `CLAUDE_MODEL`. */
+  model?: string
 }
 
 /**
@@ -106,7 +122,7 @@ export function escalateMaxTokens(current: number, ceiling: number = MAX_JSON_TO
 
 export async function generateJson<T extends z.ZodTypeAny>(
   schema: T,
-  { system, messages, maxTokens = 4096 }: GenerateJsonParams
+  { system, messages, maxTokens = 4096, model = CLAUDE_MODEL }: GenerateJsonParams
 ): Promise<FlowResult<z.infer<T>>> {
   const MAX_JSON_ATTEMPTS = 2
   let currentMaxTokens = maxTokens
@@ -116,7 +132,7 @@ export async function generateJson<T extends z.ZodTypeAny>(
     let response: Anthropic.Message
     try {
       response = await anthropic.messages.create({
-        model: CLAUDE_MODEL,
+        model,
         max_tokens: currentMaxTokens,
         system,
         messages,

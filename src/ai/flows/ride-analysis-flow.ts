@@ -14,7 +14,7 @@
  */
 
 import { z } from 'zod';
-import { type FlowResult } from '@/ai/anthropic';
+import { type FlowResult, COACH_ANALYSIS_MODEL } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { parseStructuredWorkoutProfile } from '@/components/cycling/plan-calendar-types';
@@ -662,6 +662,7 @@ Le RPE et le Feeling sont deux mesures subjectives distinctes, qui peuvent diver
 Si une séance prévue et/ou un respect des intervalles (vs script prévu, OU intervalles auto-détectés par Intervals.icu) sont fournis, cite UNIQUEMENT les watts et pourcentages déjà calculés — ne convertis JAMAIS toi-même un pourcentage en watts ni l'inverse. Si plusieurs intervalles vont dans le même sens (systématiquement sous/au-dessus de la cible), propose une piste concrète OU une question ouverte plutôt qu'une affirmation tranchée. Le découpage vs script prévu n'est PAS un repère de tour vérifié par Intervals.icu (cumul des durées prévues sur le flux réel) : reste mesuré sur un écart de quelques % seulement.
 Si un score de compliance au plan est fourni, rappelle que c'est une CONVENTION produit (pondération durée/charge/intervalles), jamais une mesure validée scientifiquement — à citer comme repère, jamais comme un verdict absolu.
 Si des signaux de qualité de donnée sont fournis (pic de puissance implausible, coupure FC, FTP figée, divergence eFTP...), traite-les comme des constats sur la DONNÉE elle-même dans "dataQualityAndSettings" — jamais une affirmation physiologique construite sur une donnée probablement fausse.
+Ne décris JAMAIS une répartition du temps par zone de puissance/FC (ex. "tu passes beaucoup de temps en zone 7") sans citer les minutes/pourcentages RÉELS fournis dans "RÉPARTITION PAR ZONES..."/"RÉPARTITION 3 ZONES..." ci-dessous — si cette section est absente, dis explicitement que la répartition par zone n'est pas disponible pour cette sortie plutôt que de l'inférer d'un autre signal (intervalles, W′ balance, intensité globale...).
 
 Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme exacte
 (plus les champs de contrat obligatoires décrits plus haut — "verdict"/"summary"/"recommendation"/"reasons"/"uncertainty") :
@@ -696,6 +697,7 @@ Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre tex
       // réponse tronquée). 16000 donne de la marge dès le premier essai ;
       // l'escalade automatique de generateJson() couvre le résidu.
       maxTokens: 16000,
+      model: COACH_ANALYSIS_MODEL,
     });
   } catch (e) {
     console.error('[rideAnalysis] failed:', e);

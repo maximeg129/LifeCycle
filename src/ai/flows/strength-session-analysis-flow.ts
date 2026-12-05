@@ -24,7 +24,7 @@
  */
 
 import { z } from 'zod';
-import { type FlowResult } from '@/ai/anthropic';
+import { type FlowResult, COACH_ANALYSIS_MODEL } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { STRENGTH_TRAINING_GUIDANCE } from './strength-training-guidance';
@@ -156,6 +156,7 @@ Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre tex
       flowId: 'strengthSessionAnalysis',
       taskSystemPrompt: system,
       messages: [{ role: 'user', content: sections.join('\n\n') }],
+      model: COACH_ANALYSIS_MODEL,
     });
   } catch (e) {
     console.error('[strengthSessionAnalysis] failed:', e);

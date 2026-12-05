@@ -6564,6 +6564,63 @@ lui-même reste invérifiable en conditions réelles depuis ce sandbox (pas d'`A
 seule la fonction pure d'escalade est garantie par construction ; à confirmer par l'utilisateur à la
 prochaine analyse d'une sortie riche en données.
 
+## Bug réel corrigé : `rideAnalysis` auto-généré par le webhook n'avait AUCUNE donnée de zone — le modèle pouvait halluciner "zone 7 tout le temps" sans aucun chiffre réel + passage sur Sonnet 5 pour l'analyse du coach
+
+Retour utilisateur : "sur mes dernières analyses il me dit encore que je suis tout le temps en
+zone 7 alors que pas du tout, je ne comprend pas le pb" + "est il possible de passer sur sonnet 5
+pour l'analyse du coach."
+
+**Diagnostic** — audit complet de la chaîne de calcul des zones (`computePowerZoneDistribution`/
+`computeHrZoneDistribution`/`computePowerZoneDistribution3`, `POWER_ZONES`/`bucketSeconds`,
+`toZoneInput`, source du FTP via `useAthlete()`/`getAthlete()`) : tout correct, aucun bug de calcul
+ni d'unité trouvé. **Le vrai trou était ailleurs** : `/api/intervals/webhook/route.ts` (l'analyse
+automatique déclenchée par Intervals.icu dès qu'une sortie est analysée, chantier B2 — le chemin
+qui tourne pour CHAQUE sortie, sans que l'athlète ait besoin d'ouvrir le Journal) n'envoyait JAMAIS
+`powerZones`/`hrZones`/`threeZoneDistribution`/`split` à `rideAnalysis`, malgré le commentaire de
+tête de cette route affirmant une parité complète avec le chemin client — un oubli de ce chantier,
+jamais couvert par aucun test (pas de logique pure à isoler, juste une liste de champs manquants
+dans un appel). Une sortie analysée UNIQUEMENT par le webhook (le cas le plus courant) n'avait donc
+RIEN de réel à montrer sur la répartition par zone — mais la règle 7 du prompt ("VÉRIFICATION DE BON
+SENS DES ZONES/RÉGLAGES — signale... des zones qui semblent fausses") invite explicitement le
+modèle à commenter les zones, sans jamais lui interdire de le faire en l'absence de toute donnée
+réelle : exactement le terrain d'une affirmation non groundée ("tout le temps en zone 7") plutôt
+qu'une lecture correcte de données absentes.
+
+**Correctif, deux volets** :
+- **`route.ts`** — `powerZones`/`hrZones`/`threeZoneDistribution`/`split` calculés désormais via les
+  MÊMES fonctions pures que le chemin client (`computePowerZoneDistribution`/
+  `computeHrZoneDistribution`, `ride-analysis-types.ts` ; `computePowerZoneDistribution3`,
+  `domain/cycling/metrics/zones.ts` ; `computeSplitAnalysis`) — même conversion secondes→minutes/
+  %sortie qu'`use-ride-analysis.ts` (`toZoneInput`/`toThreeZoneInput`), réécrite localement plutôt
+  qu'importée (ce fichier est un hook `"use client"`, jamais importé dans une route serveur — même
+  discipline que le reste de cette route). `watts`/`heartrate`/`ftp` étaient déjà fetchés pour le
+  reste du contexte (durabilité, découplage, W′ balance...) — zéro appel réseau supplémentaire.
+- **`ride-analysis-flow.ts`** — nouvelle règle de prompt explicite, en plus du correctif de données
+  ci-dessus (une règle de prompt seule n'est jamais une garantie, même discipline que partout
+  ailleurs dans ce fichier) : interdiction de décrire une répartition par zone sans citer les
+  minutes/pourcentages RÉELS des sections "RÉPARTITION PAR ZONES.../RÉPARTITION 3 ZONES..." — si
+  cette section est absente du prompt, le dire explicitement ("répartition par zone non disponible
+  pour cette sortie") plutôt que de l'inférer d'un autre signal (intervalles, W′ balance, intensité
+  globale...).
+
+**Passage sur `claude-sonnet-5` pour l'analyse post-séance** — `COACH_ANALYSIS_MODEL` (nouvelle
+constante, `anthropic.ts`), un modèle plus capable que `claude-haiku-4-5` (le modèle par défaut de
+l'app, toujours utilisé pour la génération quotidienne de plan/séance — coût/latence par appel plus
+faibles, non concernés par cette demande). `generateJson()`/`invokeCoachJson()` acceptent désormais
+un `model?` optionnel (défaut `CLAUDE_MODEL`, comportement inchangé pour les 6 autres flows coach) —
+appliqué aux DEUX flows qui RELISENT une séance déjà réalisée en profondeur : `rideAnalysis` ET
+`strengthSessionAnalysis` (même famille "analyse du coach", pas seulement le vélo) ; jamais
+`dailyWorkoutRecommendation`/`trainingPlanGeneration`/`planWeekSessions`/`coachChat`/
+`dailyStrengthRecommendation`/`recoveryInsight`, non demandés ici.
+
+Aucune nouvelle logique pure (changement de câblage/texte de prompt/constante de modèle) —
+1207/1207 tests inchangés, tsc/eslint/build clean. **Invérifiable en conditions réelles depuis ce
+sandbox** (pas d'`ANTHROPIC_API_KEY`, accès réseau à intervals.icu bloqué) — les deux correctifs
+sont garantis par construction (le webhook envoie désormais objectivement les mêmes champs que le
+chemin client, vérifié par lecture de code côte à côte) mais le comportement réel du modèle
+(respecte-t-il la nouvelle règle de citation stricte ? Sonnet 5 corrige-t-il vraiment ce biais ?)
+reste à confirmer par l'utilisateur au prochain webhook `ACTIVITY_ANALYZED` reçu en prod.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

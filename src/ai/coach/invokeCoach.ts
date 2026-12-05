@@ -38,6 +38,8 @@ interface InvokeCoachJsonParams {
   taskSystemPrompt: string
   messages: Anthropic.MessageParam[]
   maxTokens?: number
+  /** Surcharge `CLAUDE_MODEL` pour ce flow — voir le commentaire de `CLAUDE_MODEL` (anthropic.ts). Utilisé par `rideAnalysis`/`strengthSessionAnalysis` (retour utilisateur : "passer sur sonnet 5 pour l'analyse du coach"). */
+  model?: string
 }
 
 /**
@@ -51,13 +53,13 @@ interface InvokeCoachJsonParams {
  */
 export async function invokeCoachJson<T extends z.ZodTypeAny>(
   schema: T,
-  { flowId, taskSystemPrompt, messages, maxTokens = 4096 }: InvokeCoachJsonParams
+  { flowId, taskSystemPrompt, messages, maxTokens = 4096, model }: InvokeCoachJsonParams
 ): Promise<FlowResult<z.infer<T>>> {
   const version = computePromptVersion(flowId)
-  console.log(`[invokeCoach] flow=${flowId} promptVersion=${version} mode=json`)
+  console.log(`[invokeCoach] flow=${flowId} promptVersion=${version} mode=json model=${model ?? CLAUDE_MODEL}`)
 
   const system = `${buildSystemPrompt(flowId)}\n\n${describeCoachOutputContract()}\n\n${taskSystemPrompt}`
-  return generateJson(schema, { system, messages, maxTokens })
+  return generateJson(schema, { system, messages, maxTokens, model })
 }
 
 interface InvokeCoachConversationalParams {
