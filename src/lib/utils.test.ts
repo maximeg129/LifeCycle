@@ -8,8 +8,8 @@ describe('describeActionDispatchError', () => {
   })
 
   it('passes through a genuine, informative error message unchanged', () => {
-    const e = new Error('Failed to fetch')
-    expect(describeActionDispatchError(e)).toBe('Failed to fetch')
+    const e = new Error('ANTHROPIC_API_KEY is not configured')
+    expect(describeActionDispatchError(e)).toBe('ANTHROPIC_API_KEY is not configured')
   })
 
   it('falls back to the actionable message for a non-Error thrown value', () => {
@@ -33,5 +33,22 @@ describe('describeActionDispatchError', () => {
   it('replaces a "Failed to find Server Action" error with an actionable message', () => {
     const e = new Error('Failed to find Server Action "abc123". This request might be from an older or newer deployment.')
     expect(describeActionDispatchError(e)).toContain('rouvrez complètement')
+  })
+
+  // Regression: hit live as a toast reading exactly "Load failed" on a ride
+  // analysis generation — WebKit/Safari's raw, uninformative TypeError
+  // message for a fetch() that never reached the server (a dropped mobile
+  // connection, or iOS suspending the request when the app backgrounds
+  // mid-generation), not a stale deploy and not a FlowResult error.
+  it('replaces WebKit/Safari\'s "Load failed" network error with an actionable message', () => {
+    expect(describeActionDispatchError(new Error('Load failed'))).toContain('Connexion interrompue')
+  })
+
+  it('replaces Chrome/Blink\'s "Failed to fetch" network error with an actionable message', () => {
+    expect(describeActionDispatchError(new Error('Failed to fetch'))).toContain('Connexion interrompue')
+  })
+
+  it('replaces Firefox/Gecko\'s "NetworkError when attempting to fetch resource" with an actionable message', () => {
+    expect(describeActionDispatchError(new Error('NetworkError when attempting to fetch resource.'))).toContain('Connexion interrompue')
   })
 })
