@@ -407,29 +407,59 @@ export interface DataQualityInput {
   setFtp?: number | null
   /**
    * ⚠️ `icu_pm_ftp` sur UNE activité n'est PAS un eFTP athlète stable malgré
-   * ce que ce fichier supposait avant correctif — confirmé via le forum
-   * Intervals.icu ("Power model now complete" : ces champs viennent du
+   * ce que ce fichier supposait avant un premier correctif — confirmé via le
+   * forum Intervals.icu ("Power model now complete" : ces champs viennent du
    * MEILLEUR EFFORT MAXIMAL de CETTE sortie, jamais de la courbe de
    * puissance entière de l'athlète ; modèle Morton 3-paramètres, effort
    * qualifiant de 180s à 30min — un effort court suffit à gonfler
    * l'estimation). Un seul chiffre par sortie est donc du bruit, pas une
-   * tendance — comparer UNE sortie au FTP réglé (ancien comportement)
+   * tendance — comparer UNE sortie au FTP réglé (comportement d'origine)
    * pouvait déclencher une fausse alerte "zones désajustées" depuis une
    * simple relance ponctuelle dans une sortie par ailleurs facile. Même
    * discipline que `windowedTrendSignal` (HRV/FC repos, governor-types.ts) :
-   * seule une MOYENNE sur plusieurs sorties récentes avec un effort
-   * qualifiant compte, jamais un point isolé.
+   * seule une MOYENNE sur plusieurs sorties récentes compte, jamais un point
+   * isolé.
+   *
+   * ⚠️ Deuxième correctif, retour utilisateur direct sur le premier : "je
+   * pense qu'il [l'eFTP] peut seulement être utilisé lors d'un test ou
+   * d'une très grosse session." Moyenner sur plusieurs sorties réduit le
+   * BRUIT (une relance isolée ne domine plus la moyenne), mais ne règle pas
+   * la PERTINENCE : un effort qualifiant de ~3min (bas de la fourchette
+   * 180s-30min) dans une sortie par ailleurs facile reste un signal VO2max,
+   * pas une approximation de seuil — l'inclure dans la moyenne, même
+   * plusieurs fois, reste trompeur. `intensity` (IF = NP/FTP de TOUTE la
+   * sortie, `icu_intensity`) sert de filtre d'ÉLIGIBILITÉ par sortie : un IF
+   * élevé sur l'ensemble de la sortie signifie que l'effort qui a produit
+   * cette estimation dominait réellement la sortie (un vrai test FTP ou une
+   * sortie/course exigeante de bout en bout), pas un sprint isolé noyé dans
+   * plusieurs heures de facile — exactement "un test ou une très grosse
+   * session" demandé. `null`/absent exclut la sortie de la moyenne plutôt
+   * que de la compter par défaut (même discipline "jamais une donnée
+   * manquante traitée comme favorable" que le reste de ce fichier).
    */
-  recentModelEFtpByDate?: { date: string; eftp: number | null | undefined }[]
+  recentModelEFtpByDate?: { date: string; eftp: number | null | undefined; intensity: number | null | undefined }[]
   /** Date de référence (yyyy-MM-dd) pour le calcul "FTP figée depuis N semaines" — la date DE LA SORTIE analysée, jamais la date calendaire du jour où l'analyse est relue/régénérée. Défaut : aujourd'hui (comportement de repli seulement, un appelant réel doit toujours la fournir explicitement). */
   referenceDateIso?: string
 }
 
 const EFTP_DIVERGENCE_PCT_THRESHOLD = 5 // convention produit, pas sourcée.
-// En dessous de ce nombre de sorties récentes avec un effort qualifiant, une
-// seule relance ponctuelle peut encore dominer la moyenne — pas assez pour
+// En dessous de ce nombre de sorties récentes qualifiantes, une seule
+// relance ponctuelle peut encore dominer la moyenne — pas assez pour
 // conclure à une vraie divergence plutôt qu'au bruit d'une sortie.
 const EFTP_TREND_MIN_POINTS = 3
+// IF (intensity factor, NP/FTP) minimum de la sortie ENTIÈRE pour que son
+// icu_pm_ftp compte dans la moyenne — convention produit (pas sourcée),
+// choisie dans la même fourchette que les bornes IF déjà en place juste
+// au-dessus (INTENSITY_LOW_IF_MAX/INTENSITY_MODERATE_IF_MAX, 0.8/1.0) sans
+// les réutiliser directement : celles-ci classent la répartition d'une
+// SEMAINE de charge (un but différent), celle-ci décide si UNE sortie a été
+// assez exigeante de bout en bout pour que son meilleur effort soit un
+// vrai test de seuil plutôt qu'un sprint isolé. Un IF ≥ 0.85 sur toute la
+// sortie signifie qu'un effort proche du seuil a dominé une bonne partie de
+// la sortie (test FTP dédié, course, sortie/intervalles exigeants) —
+// distinct d'une sortie très majoritairement facile avec une seule relance
+// brève qui gonflerait l'estimation sans la rendre représentative.
+const EFTP_QUALIFYING_RIDE_IF_MIN = 0.85
 
 /**
  * Détecte les anomalies de données qu'un coach humain remarquerait avant de
@@ -486,14 +516,16 @@ export function detectDataQualityFlags(input: DataQualityInput): DataQualityFlag
   }
 
   if (input.setFtp != null && input.setFtp > 0 && input.recentModelEFtpByDate) {
-    const qualifying = input.recentModelEFtpByDate.filter((p) => p.eftp != null && p.eftp > 0) as { date: string; eftp: number }[]
+    const qualifying = input.recentModelEFtpByDate.filter(
+      (p) => p.eftp != null && p.eftp > 0 && p.intensity != null && p.intensity >= EFTP_QUALIFYING_RIDE_IF_MIN
+    ) as { date: string; eftp: number; intensity: number }[]
     if (qualifying.length >= EFTP_TREND_MIN_POINTS) {
       const avgEFtp = qualifying.reduce((sum, p) => sum + p.eftp, 0) / qualifying.length
       const deltaPct = ((avgEFtp - input.setFtp) / input.setFtp) * 100
       if (Math.abs(deltaPct) > EFTP_DIVERGENCE_PCT_THRESHOLD) {
         flags.push({
           code: 'eftp-divergence',
-          message: `Moyenne de l'eFTP par sortie du modèle de puissance Intervals.icu sur les ${qualifying.length} dernières sorties avec un effort qualifiant (${Math.round(avgEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — un retest FTP pourrait être pertinent.`,
+          message: `Moyenne de l'eFTP du modèle de puissance Intervals.icu sur les ${qualifying.length} dernières sorties assez exigeantes pour être comparables à un test de seuil (IF ≥ ${EFTP_QUALIFYING_RIDE_IF_MIN}, ${Math.round(avgEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — un retest FTP pourrait être pertinent.`,
         })
       }
     }

@@ -384,7 +384,7 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
   };
 
   const recentFtpByDate = recentActivities.filter((a) => a.icu_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), ftp: a.icu_ftp }));
-  const recentModelEFtpByDate = recentActivities.filter((a) => a.icu_pm_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp }));
+  const recentModelEFtpByDate = recentActivities.filter((a) => a.icu_pm_ftp != null && a.start_date_local).map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp, intensity: a.icu_intensity }));
   const dataQualityFlags = detectDataQualityFlags({ watts, heartrate, cadence, recentFtpByDate, setFtp: ftp, recentModelEFtpByDate, referenceDateIso: activityDate });
 
   // Compliance plan/zones/intervalles — le fetch streams est déjà fait

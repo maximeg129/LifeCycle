@@ -269,11 +269,11 @@ describe('detectDataQualityFlags', () => {
     expect(flags.some((f) => f.code === 'stale-ftp')).toBe(false)
   })
 
-  it('flags eFTP divergence when the TREND across several recent rides diverges beyond the threshold', () => {
+  it('flags eFTP divergence when the TREND across several recent QUALIFYING (high-IF) rides diverges beyond the threshold', () => {
     const recentModelEFtpByDate = [
-      { date: '2025-11-10', eftp: 278 },
-      { date: '2025-11-20', eftp: 282 },
-      { date: '2025-11-28', eftp: 280 },
+      { date: '2025-11-10', eftp: 278, intensity: 0.9 },
+      { date: '2025-11-20', eftp: 282, intensity: 0.95 },
+      { date: '2025-11-28', eftp: 280, intensity: 0.88 },
     ]
     const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
     expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(true)
@@ -284,35 +284,65 @@ describe('detectDataQualityFlags', () => {
     // (icu_pm_ftp, confirmed by Intervals.icu's own forum to be derived from
     // just that ride's best 180s-30min effort) used to trigger this flag
     // alone — now requires EFTP_TREND_MIN_POINTS qualifying rides.
-    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate: [{ date: '2025-11-28', eftp: 310 }] })
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate: [{ date: '2025-11-28', eftp: 310, intensity: 0.92 }] })
     expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
   })
 
-  it('does not flag when there are enough points but they do not actually diverge on average', () => {
+  it('does not flag when there are enough qualifying points but they do not actually diverge on average', () => {
     const recentModelEFtpByDate = [
-      { date: '2025-11-10', eftp: 248 },
-      { date: '2025-11-20', eftp: 252 },
-      { date: '2025-11-28', eftp: 251 },
+      { date: '2025-11-10', eftp: 248, intensity: 0.9 },
+      { date: '2025-11-20', eftp: 252, intensity: 0.92 },
+      { date: '2025-11-28', eftp: 251, intensity: 0.89 },
     ]
     const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
     expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
   })
 
-  it('ignores non-qualifying (null) points toward the minimum-points threshold', () => {
+  it('ignores non-qualifying (null eftp) points toward the minimum-points threshold', () => {
     const recentModelEFtpByDate = [
-      { date: '2025-11-10', eftp: 280 },
-      { date: '2025-11-15', eftp: null },
-      { date: '2025-11-20', eftp: null },
+      { date: '2025-11-10', eftp: 280, intensity: 0.9 },
+      { date: '2025-11-15', eftp: null, intensity: 0.9 },
+      { date: '2025-11-20', eftp: null, intensity: 0.9 },
     ]
     const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
     expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
+  })
+
+  it('excludes a ride from the eFTP trend when its whole-ride IF is too low — a brief surge in an otherwise easy ride, not a test or a big/hard session', () => {
+    // Retour utilisateur, après le fix de bruit ci-dessus : "je pense qu'il
+    // [l'eFTP] peut seulement être utilisé lors d'un test ou d'une très
+    // grosse session." Trois sorties avec un eFTP très divergent MAIS un IF
+    // de toute la sortie bas (< EFTP_QUALIFYING_RIDE_IF_MIN) : l'effort
+    // qualifiant (180s-30min) était noyé dans une sortie par ailleurs
+    // facile, jamais représentatif d'un seuil réel — exclu, jamais flaggé
+    // même avec assez de points et une vraie divergence numérique.
+    const recentModelEFtpByDate = [
+      { date: '2025-11-10', eftp: 310, intensity: 0.55 },
+      { date: '2025-11-20', eftp: 315, intensity: 0.6 },
+      { date: '2025-11-28', eftp: 308, intensity: 0.5 },
+    ]
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
+    expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(false)
+  })
+
+  it('mixes qualifying and non-qualifying rides correctly — only the high-IF ones count toward the average and the minimum-points threshold', () => {
+    const recentModelEFtpByDate = [
+      { date: '2025-11-01', eftp: 280, intensity: 0.9 }, // qualifiant
+      { date: '2025-11-05', eftp: 320, intensity: 0.5 }, // IF trop bas — exclu malgré un eFTP très divergent
+      { date: '2025-11-12', eftp: 282, intensity: 0.92 }, // qualifiant
+      { date: '2025-11-19', eftp: 330, intensity: 0.6 }, // IF trop bas — exclu
+      { date: '2025-11-26', eftp: 279, intensity: 0.88 }, // qualifiant
+    ]
+    const flags = detectDataQualityFlags({ setFtp: 250, recentModelEFtpByDate })
+    // 3 sorties qualifiantes (moyenne ~280W, +12% vs 250W réglé) — assez pour flagger, comme si les 2 sorties à bas IF n'existaient pas.
+    expect(flags.some((f) => f.code === 'eftp-divergence')).toBe(true)
   })
 
   it('no flags on clean data', () => {
     const recentModelEFtpByDate = [
-      { date: '2025-11-10', eftp: 251 },
-      { date: '2025-11-20', eftp: 253 },
-      { date: '2025-11-28', eftp: 252 },
+      { date: '2025-11-10', eftp: 251, intensity: 0.9 },
+      { date: '2025-11-20', eftp: 253, intensity: 0.92 },
+      { date: '2025-11-28', eftp: 252, intensity: 0.88 },
     ]
     expect(detectDataQualityFlags({ watts: [200, 210, 220], heartrate: [140, 145, 150], cadence: [85, 86, 87], setFtp: 250, recentModelEFtpByDate })).toEqual([])
   })

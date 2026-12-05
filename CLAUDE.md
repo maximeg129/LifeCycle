@@ -6259,6 +6259,45 @@ Tests (`pro-ride-analysis.test.ts`, les anciens tests `modelEFtp` réécrits + 3
 flag depuis une seule sortie bruitée même large, pas de flag si la moyenne ne diverge pas vraiment,
 les points `null` ignorés pour le seuil minimum) — 1194/1194 au total, tsc/eslint/build clean.
 
+## Fix réel, suite directe : l'eFTP per-ride n'est fiable que sur un test/une sortie exigeante de bout en bout
+
+Retour utilisateur, juste après le correctif ci-dessus : "Je suis pas sûr que le signal eFTP de la
+sortie soit important; je pense qu'il peut seulement être utilisé lors d'un test ou d'une très
+grosse session." Moyenner sur plusieurs sorties (le correctif précédent) règle le BRUIT — une seule
+relance isolée ne domine plus la moyenne — mais ne règle pas la PERTINENCE, exactement le point
+soulevé ici : même répété sur 3 sorties, un effort qualifiant de ~3min (bas de la fourchette
+180s-30min confirmée via le forum) noyé dans une sortie par ailleurs facile reste un signal VO2max,
+pas une approximation de seuil — l'inclure dans la moyenne, même plusieurs fois, reste trompeur.
+
+**`EFTP_QUALIFYING_RIDE_IF_MIN = 0.85`** (`pro-ride-analysis.ts`, convention produit documentée
+comme telle — pas sourcée) — chaque point de `recentModelEFtpByDate` porte désormais aussi
+`intensity` (`icu_intensity`, l'IF de TOUTE la sortie, déjà chargé pour `classifyIntensityDistribution`
+juste au-dessus dans ce même fichier) ; seules les sorties dont l'IF de bout en bout atteint ce
+seuil comptent dans la moyenne et vers `EFTP_TREND_MIN_POINTS`. Un IF élevé sur l'ensemble de la
+sortie signifie que l'effort qui a produit l'estimation dominait réellement la sortie — un vrai
+test FTP dédié, une course, ou une sortie/séance d'intervalles exigeante de bout en bout — exactement
+"un test ou une très grosse session" demandé, opérationnalisé depuis une donnée déjà en main plutôt
+qu'un nouveau fetch ou une classification de texte libre (même discipline "jamais de keyword-matching
+fragile pour une donnée qui alimente un calcul" que `isReimportedStrengthActivityType`, voir plus
+haut dans ce fichier — un nom d'activité contenant "test" aurait été le pari le plus simple mais le
+moins fiable). Seuil choisi dans la même fourchette que `INTENSITY_LOW_IF_MAX`/
+`INTENSITY_MODERATE_IF_MAX` (0.8/1.0, juste au-dessus dans le fichier) sans les réutiliser
+directement : celles-ci classent la répartition d'une SEMAINE de charge (un but différent), ce
+nouveau seuil décide si UNE sortie a été assez exigeante de bout en bout. Une sortie sans `intensity`
+connu est exclue plutôt que comptée par défaut — même discipline "jamais une donnée manquante
+traitée comme favorable" que le reste de ce fichier. `use-ride-analysis.ts`/`webhook/route.ts`
+héritent du correctif en passant simplement `intensity: a.icu_intensity` au point déjà construit
+pour chaque sortie — aucun nouveau fetch des deux côtés, le champ est déjà chargé pour le calcul de
+`intensityDistribution7d/28d` juste à côté.
+
+Tests (`pro-ride-analysis.test.ts`, 2 nouveaux : une sortie à eFTP très divergent mais IF bas
+(brève relance noyée dans du facile) n'est jamais comptée même avec assez de points et une vraie
+divergence numérique ; un mélange de sorties qualifiantes/non-qualifiantes ne retient que les
+premières pour la moyenne ET le seuil minimum de points — les 5 tests existants mis à jour pour
+porter `intensity`) — 1196/1196 au total, tsc/eslint/build clean. Comme pour le correctif
+précédent, invérifiable en conditions réelles depuis ce sandbox (accès réseau à intervals.icu
+bloqué) — à confirmer par l'utilisateur à la prochaine analyse réelle d'une sortie.
+
 ## Debrief Stella post-sortie — questions de coach automatiques + retour vers Intervals.icu
 
 Retour utilisateur, même message que le fix eFTP ci-dessus : "je me demandais si on ne pourrait pas

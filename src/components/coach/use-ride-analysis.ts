@@ -519,7 +519,7 @@ export function useRideAnalysis(activityId: string | null) {
         .map((a) => ({ date: a.start_date_local!.slice(0, 10), ftp: a.icu_ftp }))
       const recentModelEFtpByDate = recentActivities.data
         .filter((a) => a.icu_pm_ftp != null && a.start_date_local)
-        .map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp }))
+        .map((a) => ({ date: a.start_date_local!.slice(0, 10), eftp: a.icu_pm_ftp, intensity: a.icu_intensity }))
       const dataQualityFlags = detectDataQualityFlags({
         watts,
         heartrate,
