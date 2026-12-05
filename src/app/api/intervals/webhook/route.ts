@@ -32,6 +32,8 @@ import {
   computePlanComplianceScore,
   type RideEfficiencyPoint,
 } from '@/domain/cycling/metrics/pro-ride-analysis';
+import { computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis } from '@/components/coach/ride-analysis-types';
+import { computePowerZoneDistribution3 } from '@/domain/cycling/metrics/zones';
 
 /**
  * Webhook Intervals.icu — chantier "repenser planification/séances/
@@ -56,6 +58,21 @@ import {
  * rate, distribution d'intensité 7j/28j, récupération vs ligne de base,
  * signaux de qualité de donnée, score de compliance au plan, historique
  * 28j + 7 prochains jours planifiés.
+ *
+ * ⚠️ Bug réel corrigé : répartition par zones de puissance/FC (7 et 3
+ * zones) et pacing (split 1ère/2e moitié) étaient absents de cette liste et
+ * JAMAIS envoyés à `rideAnalysis` par ce chemin — un vrai oubli de ce
+ * chantier, découvert via un retour utilisateur ("il me dit encore que je
+ * suis tout le temps en zone 7 alors que pas du tout") : une sortie
+ * analysée UNIQUEMENT par le webhook (jamais régénérée manuellement depuis
+ * le Journal, le cas courant — voir plus haut) n'avait donc aucune donnée
+ * de zone réelle, mais la règle "sanity-check zones/réglages" du prompt de
+ * `rideAnalysis` pouvait quand même amener le modèle à affirmer une
+ * répartition par zone sans aucun chiffre réel derrière. `powerZones`/
+ * `hrZones`/`threeZoneDistribution`/`split` sont désormais calculés ici via
+ * les MÊMES fonctions pures que `use-ride-analysis.ts`
+ * (`computePowerZoneDistribution`/`computeHrZoneDistribution`/
+ * `computePowerZoneDistribution3`/`computeSplitAnalysis`).
  *
  * **Portée encore volontairement réduite, documentée plutôt que silencieuse**
  * (buildCoachContext reçoit toujours `kjBudget`/`governorStatus` `undefined`,
@@ -288,6 +305,29 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
     ?.filter((b) => b.seconds > 0)
     .map((b) => ({ label: b.label, minutes: Math.round((b.seconds / 60) * 10) / 10, pctOfRide: totalSeconds > 0 ? Math.round((b.seconds / totalSeconds) * 1000) / 10 : 0 }));
 
+  // ⚠️ Bug réel corrigé — répartition par zones de puissance/FC/3-zones et
+  // pacing (split) n'étaient JAMAIS envoyés par ce chemin automatique
+  // (webhook) malgré le commentaire de tête affirmant une parité complète
+  // avec le chemin client (use-ride-analysis.ts) — un oubli de ce chantier,
+  // pas une réduction de portée documentée comme les autres. Conséquence
+  // concrète observée par l'utilisateur : une analyse auto-générée n'avait
+  // ABSOLUMENT aucune donnée de zone réelle, mais la règle 7 du prompt
+  // ("signale... des zones qui semblent fausses") pouvait quand même
+  // pousser le modèle à affirmer une répartition par zone sans aucun
+  // chiffre réel derrière (ex. "tu es tout le temps en zone 7" alors
+  // qu'aucune zone n'avait jamais été calculée pour cette sortie) — une
+  // affirmation non grounded plutôt qu'une lecture correcte de données
+  // absentes. Même conversion secondes→minutes/%sortie que le chemin
+  // client (toZoneInput/toThreeZoneInput, use-ride-analysis.ts) — pas de
+  // filtre ici, `formatZones`/`formatCadenceDistribution` (ride-analysis-
+  // flow.ts) filtrent déjà les entrées à 0 minute.
+  const toZoneSeconds = <Z extends { label: string; seconds: number }>(zones: Z[] | null) =>
+    zones?.map((z) => ({ ...z, minutes: Math.round((z.seconds / 60) * 10) / 10, pctOfRide: totalSeconds > 0 ? Math.round((z.seconds / totalSeconds) * 1000) / 10 : 0 }));
+  const powerZones = toZoneSeconds(computePowerZoneDistribution(watts, ftp));
+  const hrZones = toZoneSeconds(computeHrZoneDistribution(heartrate, activity.max_heartrate ?? null));
+  const threeZoneDistribution = toZoneSeconds(computePowerZoneDistribution3(watts, ftp));
+  const split = computeSplitAnalysis(watts) ?? undefined;
+
   const torqueProfileRaw = computeTorqueProfile(watts, cadence, altitude, distance);
   const torqueProfile = torqueProfileRaw
     ? {
@@ -433,6 +473,10 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
       rpe: bestRpe(activity) ?? undefined,
       feel: feelToScore(activity) ?? undefined,
     },
+    powerZones,
+    hrZones,
+    threeZoneDistribution,
+    split,
     athlete: athlete ? { ftp: athlete.ftp, ctl: athlete.ctl, atl: athlete.atl, tsb: athlete.tsb } : undefined,
     durability,
     decoupling,

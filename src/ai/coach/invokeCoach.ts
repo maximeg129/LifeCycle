@@ -38,6 +38,8 @@ interface InvokeCoachJsonParams {
   taskSystemPrompt: string
   messages: Anthropic.MessageParam[]
   maxTokens?: number
+  /** Surcharge `CLAUDE_MODEL` (déjà `claude-sonnet-5` par défaut depuis "move all to sonnet", voir anthropic.ts) pour ce flow précis — mécanisme conservé mais non utilisé par aucun flow actuellement. */
+  model?: string
 }
 
 /**
@@ -51,13 +53,13 @@ interface InvokeCoachJsonParams {
  */
 export async function invokeCoachJson<T extends z.ZodTypeAny>(
   schema: T,
-  { flowId, taskSystemPrompt, messages, maxTokens = 4096 }: InvokeCoachJsonParams
+  { flowId, taskSystemPrompt, messages, maxTokens = 4096, model }: InvokeCoachJsonParams
 ): Promise<FlowResult<z.infer<T>>> {
   const version = computePromptVersion(flowId)
-  console.log(`[invokeCoach] flow=${flowId} promptVersion=${version} mode=json`)
+  console.log(`[invokeCoach] flow=${flowId} promptVersion=${version} mode=json model=${model ?? CLAUDE_MODEL}`)
 
   const system = `${buildSystemPrompt(flowId)}\n\n${describeCoachOutputContract()}\n\n${taskSystemPrompt}`
-  return generateJson(schema, { system, messages, maxTokens })
+  return generateJson(schema, { system, messages, maxTokens, model })
 }
 
 interface InvokeCoachConversationalParams {

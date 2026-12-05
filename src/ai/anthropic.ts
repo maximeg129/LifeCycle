@@ -9,16 +9,24 @@ import { z } from 'zod'
 export const anthropic = new Anthropic()
 
 /**
- * All flows in this app are short, low-volume, personal-use calls — Haiku
- * 4.5 is plenty capable for structured JSON generation and vision, at a
- * fraction of the cost of the Opus/Sonnet tiers.
+ * Retour utilisateur : d'abord réservé à `rideAnalysis`/
+ * `strengthSessionAnalysis` ("passer sur sonnet 5 pour l'analyse du
+ * coach"), puis étendu explicitement à TOUS les flows ("move all to
+ * sonnet") — plus de distinction haiku/sonnet par flow, tous les appels
+ * Claude de l'app (génération de plan/séance quotidienne, chat Stella,
+ * analyses post-séance, vision...) tournent désormais sur Sonnet 5. Un flow
+ * peut toujours surcharger ce défaut au cas par cas via
+ * `GenerateJsonParams.model` (le mécanisme reste en place, simplement inutilisé
+ * pour l'instant — aucun flow n'a besoin d'un modèle différent du défaut).
  */
-export const CLAUDE_MODEL = 'claude-haiku-4-5'
+export const CLAUDE_MODEL = 'claude-sonnet-5'
 
 interface GenerateJsonParams {
   system: string
   messages: Anthropic.MessageParam[]
   maxTokens?: number
+  /** Surcharge `CLAUDE_MODEL` pour cet appel — voir le commentaire de `CLAUDE_MODEL`. */
+  model?: string
 }
 
 /**
@@ -106,7 +114,7 @@ export function escalateMaxTokens(current: number, ceiling: number = MAX_JSON_TO
 
 export async function generateJson<T extends z.ZodTypeAny>(
   schema: T,
-  { system, messages, maxTokens = 4096 }: GenerateJsonParams
+  { system, messages, maxTokens = 4096, model = CLAUDE_MODEL }: GenerateJsonParams
 ): Promise<FlowResult<z.infer<T>>> {
   const MAX_JSON_ATTEMPTS = 2
   let currentMaxTokens = maxTokens
@@ -116,7 +124,7 @@ export async function generateJson<T extends z.ZodTypeAny>(
     let response: Anthropic.Message
     try {
       response = await anthropic.messages.create({
-        model: CLAUDE_MODEL,
+        model,
         max_tokens: currentMaxTokens,
         system,
         messages,
