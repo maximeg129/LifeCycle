@@ -441,29 +441,36 @@ export function useRideAnalysis(activityId: string | null) {
         }
       }
 
-      // W′ balance (R15, modèle intégral de Skiba) — préfère le modèle de
-      // puissance PROPRE à Intervals.icu (icu_pm_cp/icu_pm_w_prime, calculé
-      // sur toute la courbe réelle de l'athlète) au fit interne de cette
-      // app sur 2-3 records personnels, plus fragile. Null si aucune des
-      // deux sources n'a de CP/W′ exploitable.
+      // W′ balance (R15, modèle intégral de Skiba) — retour utilisateur :
+      // "la seule vérité est la FTP définie dans intervals", même soupçon déjà
+      // confirmé pour icu_pm_ftp (voir "Fix réel : confusion eFTP" plus haut) —
+      // `icu_pm_cp`/`icu_pm_w_prime` viennent du MÊME modèle de puissance
+      // Intervals.icu (Morton 3-paramètres), donc du "meilleur effort de CETTE
+      // sortie", jamais de toute la courbe de l'athlète comme l'ancien
+      // commentaire ici l'affirmait à tort. Préfère désormais le fit STABLE de
+      // l'app (`criticalPowerModel`, sur les 3 records personnels suivis dans
+      // le temps, déjà borné en plausibilité — voir `fitCriticalPower`) ;
+      // le modèle par-sortie Intervals.icu ne sert plus qu'en dernier repli,
+      // quand aucun fit app n'est disponible. Null si aucune des deux sources
+      // n'a de CP/W′ exploitable.
       let wPrimeBalance: RideAnalysisInput['wPrimeBalance']
       if (watts && watts.length > 0) {
-        const fromIntervalsIcu = activity.icu_pm_cp != null && activity.icu_pm_cp > 0 && activity.icu_pm_w_prime != null && activity.icu_pm_w_prime > 0
-          ? { cpWatts: activity.icu_pm_cp, wPrimeJoules: activity.icu_pm_w_prime, source: 'intervals_icu_power_model' as const }
-          : criticalPowerModel
-            ? { cpWatts: criticalPowerModel.cpWatts, wPrimeJoules: criticalPowerModel.wPrimeJoules, source: 'app_fit' as const }
+        const cpWPrime = criticalPowerModel
+          ? { cpWatts: criticalPowerModel.cpWatts, wPrimeJoules: criticalPowerModel.wPrimeJoules, source: 'app_fit' as const }
+          : activity.icu_pm_cp != null && activity.icu_pm_cp > 0 && activity.icu_pm_w_prime != null && activity.icu_pm_w_prime > 0
+            ? { cpWatts: activity.icu_pm_cp, wPrimeJoules: activity.icu_pm_w_prime, source: 'intervals_icu_power_model' as const }
             : null
-        if (fromIntervalsIcu) {
-          const balance = computeWPrimeBalance(watts, fromIntervalsIcu.cpWatts, fromIntervalsIcu.wPrimeJoules)
-          const summary = summarizeWPrimeMatches(balance, fromIntervalsIcu.wPrimeJoules)
+        if (cpWPrime) {
+          const balance = computeWPrimeBalance(watts, cpWPrime.cpWatts, cpWPrime.wPrimeJoules)
+          const summary = summarizeWPrimeMatches(balance, cpWPrime.wPrimeJoules)
           if (summary) {
             wPrimeBalance = {
               minBalanceJoules: summary.minBalanceJoules,
               minBalancePct: summary.minBalancePct,
               matchesBurned: summary.matchesBurned,
-              cpWatts: fromIntervalsIcu.cpWatts,
-              wPrimeMaxJoules: fromIntervalsIcu.wPrimeJoules,
-              source: fromIntervalsIcu.source,
+              cpWatts: cpWPrime.cpWatts,
+              wPrimeMaxJoules: cpWPrime.wPrimeJoules,
+              source: cpWPrime.source,
             }
           }
         }

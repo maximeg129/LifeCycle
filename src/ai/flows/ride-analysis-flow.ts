@@ -205,7 +205,7 @@ const RideAnalysisInputSchema = z.object({
       matchesBurned: z.number(),
       cpWatts: z.number(),
       wPrimeMaxJoules: z.number(),
-      source: z.enum(['intervals_icu_power_model', 'app_fit']).describe("D'où viennent CP/W′ : le modèle de puissance propre à Intervals.icu (icu_pm_cp/icu_pm_w_prime, calculé sur toute la courbe de puissance réelle de l'athlète — préféré) ou le fit interne de cette app sur 2-3 records personnels (repli, moins robuste)."),
+      source: z.enum(['intervals_icu_power_model', 'app_fit']).describe("D'où viennent CP/W′ : le fit interne de cette app sur les 2-3 records personnels de l'athlète, suivis dans le temps (app_fit — préféré) ou, à défaut, le modèle de puissance par-sortie d'Intervals.icu (icu_pm_cp/icu_pm_w_prime — repli, dérivé du meilleur effort de CETTE seule sortie, pas de toute la courbe de l'athlète)."),
     })
     .optional()
     .describe('Solde W′ balance (modèle intégral de Skiba 2012, R15) — minimum atteint et nombre de "matches" (excursions profondes) brûlés pendant cette sortie.'),
@@ -459,7 +459,7 @@ function formatPowerCurveComparison(comparisons: RideAnalysisInput['powerCurveCo
 
 function formatWPrimeBalance(wb: RideAnalysisInput['wPrimeBalance']): string {
   if (!wb) return '';
-  const sourceLabel = wb.source === 'intervals_icu_power_model' ? "modèle de puissance Intervals.icu (fiable, calculé sur toute la courbe réelle de l'athlète)" : "fit interne de cette app sur 2-3 records personnels (moins robuste)";
+  const sourceLabel = wb.source === 'app_fit' ? "fit interne sur les records personnels de l'athlète, suivis dans le temps" : "modèle de puissance Intervals.icu (repli — dérivé du meilleur effort de CETTE seule sortie, jamais de toute la courbe de l'athlète)";
   return `W′ BALANCE (modèle Skiba 2012, CP=${Math.round(wb.cpWatts)}W/W′=${Math.round(wb.wPrimeMaxJoules / 1000)}kJ, source : ${sourceLabel}) :\n  - Solde minimum atteint : ${Math.round(wb.minBalanceJoules)}J (${wb.minBalancePct}% du W′max)\n  - "Allumettes" brûlées (excursions profondes sous 25% du W′max, convention produit) : ${wb.matchesBurned}`;
 }
 

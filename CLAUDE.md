@@ -6471,6 +6471,51 @@ et le repli déterministe sont garantis par construction (logique pure testée),
 réelle de l'omission par le modèle reste à observer par l'utilisateur à la prochaine analyse de
 sortie.
 
+## Fix réel, suite directe : W′ balance préférait encore le CP/W′ par-sortie d'Intervals.icu — même racine que la confusion eFTP
+
+Retour utilisateur : "J'ai toujours l'impression que l'analyse prend en compte l'activity eFTP ça
+fausse l'analyse, la seul vérité est la FTP définie dans intervals." Les deux correctifs précédents
+("Fix réel : confusion eFTP" / "suite directe", voir plus haut) avaient bien corrigé le SEUL endroit
+où `icu_pm_ftp` était cité — le flag de qualité de donnée "eftp-divergence" — mais n'avaient jamais
+touché un second endroit, bien plus consommateur du signal par-sortie : le calcul du **W′ balance**
+("allumettes brûlées", la dynamique de fatigue pendant la sortie), qui continuait de PRÉFÉRER
+`icu_pm_cp`/`icu_pm_w_prime` (le modèle de puissance Intervals.icu calculé sur CETTE seule activité)
+au fit stable de l'app sur les records personnels de l'athlète.
+
+**Root cause** — `icu_pm_cp`/`icu_pm_w_prime` sont produits par EXACTEMENT le même modèle de
+puissance Morton 3-paramètres qu'`icu_pm_ftp`, déjà confirmé via le forum Intervals.icu ("Power
+model now complete") comme venant du "meilleur effort de CETTE sortie", jamais de toute la courbe de
+puissance de l'athlète — la même racine que le bug eFTP déjà corrigé, mais jamais appliquée à CP/W′.
+Le commentaire de code (`use-ride-analysis.ts`/`webhook/route.ts`/`criticalPower.ts`) affirmait
+pourtant l'inverse ("calculé sur toute la courbe réelle de l'athlète... plus robuste") — une
+hypothèse jamais vérifiée, aujourd'hui démentie par la même source qui avait motivé le correctif
+eFTP. Le `sourceLabel` injecté littéralement dans le prompt de `rideAnalysis`
+(`formatWPrimeBalance()`, `ride-analysis-flow.ts`) affirmait même au modèle que la source
+Intervals.icu était "fiable" — la fuite directe que l'utilisateur observait dans ses analyses.
+
+**Correctif — inversion de la préférence, même discipline que le correctif eFTP** : `criticalPowerModel`/
+`appFit` (le fit de l'app sur les 2-3 records personnels de l'athlète, suivis dans le temps, déjà
+borné en plausibilité — voir "Revue externe UX/engine — pièce 1", `fitCriticalPower()`) devient la
+source PRÉFÉRÉE pour le W′ balance d'une sortie ; `icu_pm_cp`/`icu_pm_w_prime` ne sert plus qu'en
+dernier repli, quand l'athlète n'a encore saisi aucun record personnel. Appliqué aux DEUX points qui
+calculent ce W′ balance (`use-ride-analysis.ts` côté client, `/api/intervals/webhook/route.ts` côté
+Admin SDK) — même inversion, même raison. Le libellé de source envoyé au modèle
+(`formatWPrimeBalance()`) et la description Zod du champ `source` (`RideAnalysisOutputSchema`) sont
+réécrits pour refléter honnêtement cette hiérarchie plutôt que l'ancienne affirmation de fiabilité
+non vérifiée. Trois commentaires de code obsolètes corrigés au passage (`use-ride-analysis.ts`,
+`webhook/route.ts`, `criticalPower.ts`) pour ne plus répéter l'hypothèse désormais démentie.
+
+**Ce que ce correctif NE change PAS** : la tuile dédiée "Puissance critique" (`/cycling/metric/
+criticalPower`) utilisait déjà exclusivement `fitCriticalPower()` sur les records personnels —
+jamais le modèle par-sortie Intervals.icu — donc hors de portée de ce bug. Le flag "eftp-divergence"
+(déjà corrigé dans les deux pièces précédentes) reste inchangé. Changement de préférence de source +
+texte de prompt uniquement, aucune nouvelle logique pure — 1203/1203 tests inchangés (aucun test
+n'assertait sur l'ordre de préférence lui-même, seulement sur le calcul `computeWPrimeBalance` en
+aval, inchangé), tsc/eslint/build clean. Comme pour les autres correctifs de cette famille,
+invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`, accès réseau à
+Intervals.icu bloqué) — à confirmer par l'utilisateur à la prochaine analyse réelle d'une sortie,
+particulièrement une avec au moins un record de puissance personnel déjà saisi.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

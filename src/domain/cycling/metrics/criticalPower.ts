@@ -18,12 +18,16 @@
 // W_PRIME_RECONSTITUTION_CONSTANT) :
 // 1. **Estimer CP/W′** (fitCriticalPower ci-dessous) — régression linéaire
 //    de Travail (P×t) vs Durée sur les records personnels déjà disponibles
-//    (settings/powerCurve), ou — préférable, voir use-ride-analysis.ts —
-//    lus directement depuis le modèle de puissance déjà calculé par
-//    Intervals.icu sur l'activité (icu_pm_cp/icu_pm_w_prime), plus robuste
-//    qu'une régression à 2-3 points. C'est de l'algèbre appliquée au modèle
-//    R14 lui-même (Travail = CP·t + W′, forme linéaire de l'hyperbole
-//    puissance-durée).
+//    (settings/powerCurve), suivis dans le temps — c'est la source PRÉFÉRÉE,
+//    voir use-ride-analysis.ts. ⚠️ `icu_pm_cp`/`icu_pm_w_prime` (le modèle de
+//    puissance qu'Intervals.icu calcule sur UNE activité) ne servent plus
+//    qu'en dernier repli depuis le correctif "confusion eFTP" (CLAUDE.md) :
+//    confirmé via leur propre forum, ces champs viennent du meilleur effort
+//    de CETTE seule sortie (modèle Morton), pas de toute la courbe de
+//    l'athlète comme supposé ici à l'origine — moins robuste qu'un fit sur
+//    plusieurs records réels, pas plus. fitCriticalPower() reste de l'algèbre
+//    appliquée au modèle R14 lui-même (Travail = CP·t + W′, forme linéaire
+//    de l'hyperbole puissance-durée).
 // 2. **Déplétion de W′ pendant un effort au-dessus de CP** (Q6,
 //    docs/OPEN_QUESTIONS.md, réponse utilisateur du 31 août 2026) — simple
 //    reformulation de l'équation de R14 : W′ consommée = (P − CP) × t.
