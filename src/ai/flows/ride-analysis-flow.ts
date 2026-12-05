@@ -285,7 +285,7 @@ const RecommendationSchema = z.object({
  * n'utilise jamais ce niveau à la légère.
  */
 const RideAnalysisOutputSchema = withCoachOutputContract({
-  headline: z.string().min(1).describe('Un verdict en une phrase sur cette séance.'),
+  headline: z.string().min(1).nullable().describe('Un verdict en une phrase sur cette séance, ou null si vraiment rien de plus concis que `summary` ne vient — un repli déterministe (defaultHeadline) prend le relais côté appelant, jamais un titre inventé ici.'),
   sessionScore: z.object({
     score: z.number().min(1).max(10),
     justification: z.string().min(1).describe('Une phrase expliquant ce score — jamais un chiffre sans justification.'),
@@ -666,7 +666,7 @@ Si des signaux de qualité de donnée sont fournis (pic de puissance implausible
 Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme exacte
 (plus les champs de contrat obligatoires décrits plus haut — "verdict"/"summary"/"recommendation"/"reasons"/"uncertainty") :
 {
-  "headline": "verdict en une phrase sur cette séance",
+  "headline": "verdict en une phrase sur cette séance (ou null)",
   "sessionScore": { "score": nombre 1-10, "justification": "une phrase" },
   "narrative": "2-4 courts paragraphes, voix d'un coach, pour l'athlète",
   "coachDetail": {

@@ -6431,6 +6431,46 @@ message "informatif" avec exactement la chaîne bug réel, remplacé par une vra
 3 nouveaux pour les 3 signatures réseau WebKit/Chrome/Firefox) — 1199/1199 au total, tsc/eslint/build
 clean.
 
+## Bug réel corrigé : analyse de sortie bloquée par "Required (champ "headline")" — un objet JSON volumineux peut sacrifier un champ top-level même après le retry
+
+Retour utilisateur, capture d'écran à l'appui : un toast "L'IA n'a pas pu analyser la sortie / La
+réponse de l'IA n'a pas le format attendu : Required (champ "headline")" — cette fois un vrai échec
+de validation Zod (le chemin `!result.ok`, pas le "Load failed" réseau corrigé juste au-dessus),
+sur le flow `rideAnalysis` lui-même, après le chantier "Analyse de sortie — niveau coach
+professionnel" (voir plus haut) qui a introduit un schéma de sortie bien plus volumineux que les
+autres flows de l'app (`coachDetail` : 8 sections, chacune ses propres `findings`/`metrics`).
+
+**Même famille de bug que `planName`/`notes`/`targetStrengthMinutes`/`repsMin`/`repsMax` déjà
+documentée plusieurs fois dans ce fichier** : `headline` (`z.string().min(1)`, un verdict en une
+phrase, TOUT PREMIER champ du schéma propre à ce flow) était requis et non-nullable. Le retry-once
+de `generateJson()` (voir "Fix réel : `generateJson` retente une fois...") aide contre un défaut
+d'échantillonnage ponctuel, mais `headline` est structurellement le champ le plus "sacrifiable" de
+tout ce schéma : un simple titre cosmétique, isolé en tête d'un objet dont le vrai poids
+informationnel (8 sections détaillées) est ailleurs — exactement le même raisonnement déjà fait
+pour `planName`, mais cette fois sur le plus gros schéma JSON de l'app, où le risque est le plus
+élevé.
+
+**Correctif, même discipline que `defaultPlanName()`** : `headline` passe à
+`z.string().min(1).nullable()` (`ride-analysis-flow.ts`), gabarit JSON du prompt aligné (`"headline":
+"... (ou null)"`). **`defaultHeadline(summary)`** (`ride-analysis-types.ts`, pur/testé) — jamais un
+titre halluciné : reprend la première phrase de `summary` (le même socle de contrat déjà requis,
+`withCoachOutputContract`, jamais vide), ou `summary` en entier si aucune ponctuation de fin de
+phrase n'est trouvée, ou "Analyse de la sortie" si `summary` est vide/blanc (cas dégénéré, jamais
+atteint en pratique puisque `summary` est lui-même `.min(1)`). Appliqué aux DEUX points de
+persistance qui écrivent `rideAnalyses/{activityId}` — `use-ride-analysis.ts` (chemin client) ET
+`/api/intervals/webhook/route.ts` (génération automatique à la réception du webhook
+`ACTIVITY_ANALYZED`) — jamais un `headline: null` stocké en base, toujours résolu avant
+persistance, même si le champ reste nullable côté schéma du flow lui-même.
+
+Tests (`ride-analysis-types.test.ts`, 3 nouveaux pour `defaultHeadline` ;
+`ride-analysis-fixtures.test.ts`, 1 nouveau — un 7ᵉ scénario où `headline: null` satisfait bien le
+vrai schéma `RideAnalysisOutput` et où `defaultHeadline` en dérive un titre honnête) — 1203/1203 au
+total, tsc/eslint/build clean. Comme pour les autres correctifs de cette même famille de bug,
+invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`) — le schéma relaxé
+et le repli déterministe sont garantis par construction (logique pure testée), mais la fréquence
+réelle de l'omission par le modèle reste à observer par l'utilisateur à la prochaine analyse de
+sortie.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

@@ -26,6 +26,7 @@
 
 import { describe, it, expect } from 'vitest'
 import type { RideAnalysisInput, RideAnalysisOutput } from './ride-analysis-flow'
+import { defaultHeadline } from '@/components/coach/ride-analysis-types'
 
 describe('Fixture 1 — structured interval session with a plan', () => {
   const input: RideAnalysisInput = {
@@ -423,5 +424,43 @@ describe('Fixture 6 — a ride where the athlete note mentions pain/illness', ()
     // Jamais un diagnostic posé — vérifie que la recommandation/les flags
     // orientent vers un avis médical plutôt que d'affirmer une cause précise.
     expect(output.recommendation.toLowerCase()).toMatch(/médic|repos/)
+  })
+})
+
+// Bug réel, capture d'écran à l'appui : "La réponse de l'IA n'a pas le
+// format attendu : Required (champ "headline")" sur un objet JSON volumineux
+// (8 sections coachDetail) — le modèle peut sacrifier ce champ top-level même
+// après le retry-once de generateJson. `headline` est désormais nullable
+// côté schéma, avec un repli déterministe côté appelant (defaultHeadline,
+// voir CLAUDE.md) plutôt que de jeter toute l'analyse pour ce seul champ.
+describe('Fixture 7 — model omits "headline", schema accepts it and the deterministic fallback takes over', () => {
+  const output = {
+    verdict: 'ok',
+    summary: 'Sortie de seuil bien exécutée, RPE bas et récupération correcte.',
+    recommendation: 'Enchaîner avec une sortie facile demain.',
+    reasons: [],
+    uncertainty: "Aucune incertitude notable pour cette sortie.",
+    headline: null,
+    sessionScore: { score: 8, justification: 'Intervalles de seuil tenus dans la cible.' },
+    narrative: 'Bonne séance de seuil, bien tolérée.',
+    coachDetail: {
+      intentAndCompliance: { findings: ['Séance conforme au script prévu.'], metrics: [] },
+      powerAndPacing: { findings: ['Pacing stable sur les intervalles.'], metrics: [] },
+      heartRateAndEfficiency: { findings: ['FC cohérente avec la puissance.'], metrics: [] },
+      cadenceAndTechnique: { findings: ['Pas de donnée de cadence.'], metrics: [] },
+      loadAndFatigue: { findings: ['TSB stable.'], metrics: [] },
+      recoveryAndWellness: { findings: ['Récupération correcte la veille.'], metrics: [] },
+      athleteFeedbackResponse: { findings: ['RPE bas, cohérent avec une séance bien tolérée.'], metrics: [] },
+      dataQualityAndSettings: { findings: ['Aucune anomalie de donnée détectée.'], metrics: [] },
+    },
+    flags: [],
+    recommendations: [{ title: 'Sortie facile demain', rationale: 'Consolider la charge sans ajouter de fatigue.' }],
+    questionsForAthlete: [],
+    missingData: [],
+  } satisfies RideAnalysisOutput
+
+  it('a null headline still satisfies the real schema, and defaultHeadline derives an honest title from summary', () => {
+    expect(output.headline).toBeNull()
+    expect(defaultHeadline(output.summary)).toBe('Sortie de seuil bien exécutée, RPE bas et récupération correcte.')
   })
 })
