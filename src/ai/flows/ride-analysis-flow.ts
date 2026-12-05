@@ -689,7 +689,13 @@ Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre tex
       flowId: 'rideAnalysis',
       taskSystemPrompt: system,
       messages: [{ role: 'user', content: sections.join('\n\n') }],
-      maxTokens: 8192,
+      // Le plus gros schéma de sortie de l'app (8 sections coachDetail +
+      // narrative + flags + recommendations) peut dépasser 8192 tokens sur
+      // une sortie riche en données — voir le bug réel documenté dans
+      // generateJson() ("La réponse de l'IA n'était pas un JSON valide",
+      // réponse tronquée). 16000 donne de la marge dès le premier essai ;
+      // l'escalade automatique de generateJson() couvre le résidu.
+      maxTokens: 16000,
     });
   } catch (e) {
     console.error('[rideAnalysis] failed:', e);
