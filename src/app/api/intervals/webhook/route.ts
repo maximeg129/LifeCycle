@@ -12,7 +12,7 @@ import { sessionsForNext7Days, currentPlanWeek } from '@/components/cycling/trai
 import { buildDebriefSummaryForPrompt } from '@/components/coach/ride-debrief-types';
 import { coachChat } from '@/ai/flows/coach-chat-flow';
 import { Timestamp } from 'firebase-admin/firestore';
-import { computeNormalizedPower, average, type DurabilityRideEntry } from '@/components/coach/ride-analysis-types';
+import { computeNormalizedPower, average, defaultHeadline, type DurabilityRideEntry } from '@/components/coach/ride-analysis-types';
 import { computeDurabilityProfile, DURABILITY_TEST_DURATIONS_SECONDS } from '@/domain/cycling/metrics/durability';
 import { computeDecoupling, type DecouplingResult } from '@/domain/cycling/metrics/decoupling';
 import { downsampleRideSeries, type RideChartSeries } from '@/components/coach/ride-chart-types';
@@ -457,9 +457,14 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
     return;
   }
 
+  // `headline` est nullable côté schéma (bug réel : un objet JSON volumineux
+  // à 8 sections peut le sacrifier même après le retry-once de generateJson,
+  // voir CLAUDE.md) — jamais stocké null, `defaultHeadline` reprend summary.
+  const analysisWithHeadline = { ...result.data, headline: result.data.headline ?? defaultHeadline(result.data.summary) };
+
   await analysisRef.set({
     userId: uid,
-    analysis: result.data,
+    analysis: analysisWithHeadline,
     durability: durability ?? null,
     decoupling: decoupling ?? null,
     plannedWorkout: plannedWorkout ?? null,
@@ -492,7 +497,7 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
       intensity: activity.icu_intensity ?? null,
       existingRpe: bestRpe(activity),
       existingFeel: activity.icu_rpe ?? null, // échelle 1-5 brute Intervals.icu — jamais feelToScore() (déjà une conversion -1..1), voir ride-debrief-types.ts.
-      headline: result.data.headline ?? null,
+      headline: analysisWithHeadline.headline,
       dataQualityFlagMessages: dataQualityFlags.map((f) => f.message),
       intervalAdherenceSummary: intervalAdherence && intervalAdherence.steps.length > 0
         ? `${intervalAdherence.withinCount}/${intervalAdherence.steps.length} étapes dans la cible`

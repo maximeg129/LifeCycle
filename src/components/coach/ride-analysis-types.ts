@@ -185,3 +185,20 @@ export function summarizeDurabilityForDisplay(durability: DurabilityRideEntry[] 
   }
   return rows.length > 0 ? rows : null
 }
+
+/**
+ * Repli déterministe pour `headline` — même discipline que `defaultPlanName`
+ * (training-plan-types.ts) : un modèle qui doit tenir un objet JSON volumineux
+ * (8 sections `coachDetail`, chacune ses propres findings/metrics) peut
+ * sacrifier un champ top-level simple comme `headline`, même une 2ᵉ fois
+ * après le retry-once de `generateJson` — bug réel, voir CLAUDE.md. Plutôt
+ * que de jeter toute l'analyse pour ce seul champ cosmétique (titre affiché),
+ * dérive un titre honnête depuis `summary` (le même socle de contrat déjà
+ * requis, jamais vide) — jamais un verdict inventé.
+ */
+export function defaultHeadline(summary: string): string {
+  const trimmed = summary.trim()
+  if (trimmed.length === 0) return 'Analyse de la sortie'
+  const firstSentenceMatch = trimmed.match(/^[^.!?]+[.!?]/)
+  return firstSentenceMatch ? firstSentenceMatch[0].trim() : trimmed
+}

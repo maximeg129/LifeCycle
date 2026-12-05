@@ -45,7 +45,7 @@ import { fitCriticalPower, computeWPrimeBalance, summarizeWPrimeMatches } from '
 import { buildCoachContext } from '@/components/cycling/coach-context'
 import { rideAnalysis, type RideAnalysisOutput, type RideAnalysisInput } from '@/ai/flows/ride-analysis-flow'
 import { bestAverageWatts, bestRpe, feelToScore, type IntervalsActivityStream, type IntervalsActivityWithLaps, type IntervalsCalendarEvent } from '@/lib/intervals-api'
-import { computeNormalizedPower, computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis, average, type PowerZoneBucket, type HrZoneBucket, type DurabilityRideEntry } from './ride-analysis-types'
+import { computeNormalizedPower, computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis, average, defaultHeadline, type PowerZoneBucket, type HrZoneBucket, type DurabilityRideEntry } from './ride-analysis-types'
 import { computeDurabilityProfile, DURABILITY_TEST_DURATIONS_SECONDS } from '@/domain/cycling/metrics/durability'
 import { computeDecoupling, type DecouplingResult } from '@/domain/cycling/metrics/decoupling'
 import { computePowerZoneDistribution3, type ThreeZoneBucket } from '@/domain/cycling/metrics/zones'
@@ -629,10 +629,16 @@ export function useRideAnalysis(activityId: string | null) {
         return false
       }
 
+      // `headline` est nullable côté schéma (bug réel : un objet JSON
+      // volumineux à 8 sections coachDetail peut le sacrifier même après le
+      // retry-once de generateJson, voir CLAUDE.md) — jamais stocké null,
+      // `defaultHeadline` reprend `summary` (même socle de contrat, requis).
+      const analysisWithHeadline = { ...result.data, headline: result.data.headline ?? defaultHeadline(result.data.summary) }
+
       const ref = doc(db, `users/${user.uid}/rideAnalyses/${activityId}`)
       const data = {
         userId: user.uid,
-        analysis: result.data,
+        analysis: analysisWithHeadline,
         durability: durability ?? null,
         decoupling: decoupling ?? null,
         plannedWorkout: plannedWorkout ?? null,

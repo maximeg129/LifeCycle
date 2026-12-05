@@ -6,6 +6,7 @@ import {
   computeHrZoneDistribution,
   computeSplitAnalysis,
   summarizeDurabilityForDisplay,
+  defaultHeadline,
   type DurabilityRideEntry,
 } from './ride-analysis-types'
 
@@ -149,5 +150,22 @@ describe('summarizeDurabilityForDisplay', () => {
       { tierKJPerKg: 40, reached: true, mmp: [{ durationSeconds: 60, watts: 200 }] }, // no 300s entry
     ]
     expect(summarizeDurabilityForDisplay(durability)).toBeNull()
+  })
+})
+
+describe('defaultHeadline', () => {
+  // Regression: live screenshot — "Required (champ \"headline\")" on a
+  // large 8-section coachDetail payload, same family as planName/notes.
+  it('extracts the first sentence of summary when headline is missing', () => {
+    expect(defaultHeadline('Sortie de seuil bien exécutée. RPE bas, récupération correcte.')).toBe('Sortie de seuil bien exécutée.')
+  })
+
+  it('returns the whole summary when it has no sentence-ending punctuation', () => {
+    expect(defaultHeadline('Sortie de seuil bien exécutée')).toBe('Sortie de seuil bien exécutée')
+  })
+
+  it('falls back to a generic label when summary is empty or blank', () => {
+    expect(defaultHeadline('')).toBe('Analyse de la sortie')
+    expect(defaultHeadline('   ')).toBe('Analyse de la sortie')
   })
 })
