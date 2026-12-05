@@ -333,18 +333,22 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
     }
   }
 
-  // W′ balance — préfère le modèle de puissance Intervals.icu, repli sur
-  // un fit depuis settings/powerCurve (même patron que use-ride-
-  // analysis.ts, juste via une lecture Admin au lieu du hook client).
+  // W′ balance — préfère le fit STABLE de l'app (3 records personnels suivis
+  // dans le temps, déjà borné en plausibilité), repli sur le modèle par-
+  // sortie Intervals.icu seulement si aucun fit app n'est disponible — même
+  // inversion que use-ride-analysis.ts (voir CLAUDE.md "la seule vérité est
+  // la FTP définie dans intervals" : icu_pm_cp/icu_pm_w_prime viennent du
+  // même modèle Morton par-sortie qu'icu_pm_ftp, jamais de toute la courbe
+  // de l'athlète).
   let wPrimeBalance: RideAnalysisInput['wPrimeBalance'];
   if (watts && watts.length > 0) {
     const powerCurveSettings = powerCurveSettingsSnap.data() as { shortRecord?: PowerRecord; mediumRecord?: PowerRecord; longRecord?: PowerRecord } | undefined;
     const records = [powerCurveSettings?.shortRecord, powerCurveSettings?.mediumRecord, powerCurveSettings?.longRecord].filter((r): r is PowerRecord => !!r);
     const appFit = fitCriticalPower(records);
-    const cpWPrime = activity.icu_pm_cp != null && activity.icu_pm_cp > 0 && activity.icu_pm_w_prime != null && activity.icu_pm_w_prime > 0
-      ? { cpWatts: activity.icu_pm_cp, wPrimeJoules: activity.icu_pm_w_prime, source: 'intervals_icu_power_model' as const }
-      : appFit
-        ? { cpWatts: appFit.cpWatts, wPrimeJoules: appFit.wPrimeJoules, source: 'app_fit' as const }
+    const cpWPrime = appFit
+      ? { cpWatts: appFit.cpWatts, wPrimeJoules: appFit.wPrimeJoules, source: 'app_fit' as const }
+      : activity.icu_pm_cp != null && activity.icu_pm_cp > 0 && activity.icu_pm_w_prime != null && activity.icu_pm_w_prime > 0
+        ? { cpWatts: activity.icu_pm_cp, wPrimeJoules: activity.icu_pm_w_prime, source: 'intervals_icu_power_model' as const }
         : null;
     if (cpWPrime) {
       const balance = computeWPrimeBalance(watts, cpWPrime.cpWatts, cpWPrime.wPrimeJoules);
