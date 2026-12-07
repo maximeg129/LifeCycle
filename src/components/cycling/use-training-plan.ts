@@ -37,6 +37,7 @@ import {
   flagFtpTestWeek,
   checkGoalTapering,
   enforceGoalWeekPhase,
+  stripDateTokensFromPlanText,
   buildGoalSnapshots,
   defaultWeekRationale,
   currentPlanWeek,
@@ -345,10 +346,18 @@ export function useTrainingPlan() {
       const planName = output.planName || defaultPlanName(primaryGoal.eventName)
 
       const skeleton = buildPlanWeekSkeleton(today, weekCount)
+      // Phase 0 (revue UX/engine, §1.1) : une règle de prompt seule
+      // (NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE) n'est jamais une garantie —
+      // filet de sécurité déterministe EN PLUS, voir stripDateTokensFromPlanText.
+      const sanitizedWeeks = mergePlanWeeks(skeleton, output.weeks).map((w) => ({
+        ...w,
+        focus: stripDateTokensFromPlanText(w.focus) ?? w.focus,
+        notes: stripDateTokensFromPlanText(w.notes),
+      }))
       // Revue externe §1.8 : garantie déterministe d'un test FTP recommandé
       // — voir flagFtpTestWeek pour le raisonnement complet (jamais confiée
       // au modèle, qui n'a pas de champ structuré pour le décider).
-      const weeks = flagFtpTestWeek(mergePlanWeeks(skeleton, output.weeks))
+      const weeks = flagFtpTestWeek(sanitizedWeeks)
       // Phase C : garde-fou déterministe EN PLUS de la règle de prompt
       // "affûte avant CHAQUE objectif daté" — voir checkGoalTapering pour
       // le raisonnement complet (même discipline que flagFtpTestWeek).
@@ -397,8 +406,8 @@ export function useTrainingPlan() {
         goals: buildGoalSnapshots(goals),
         weeklyAvailableMinutes,
         weeks: forcedWeeks,
-        warnings: [...output.warnings, ...taperWarnings],
-        summary: output.summary,
+        warnings: [...output.warnings.map((w) => stripDateTokensFromPlanText(w) ?? w), ...taperWarnings],
+        summary: stripDateTokensFromPlanText(output.summary) ?? output.summary,
         reasons: output.reasons,
         verdict: output.verdict,
         recommendation: output.recommendation,

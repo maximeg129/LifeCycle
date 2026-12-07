@@ -21,6 +21,7 @@ import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { STRENGTH_TRAINING_GUIDANCE } from './strength-training-guidance';
 import { QUALITY_FOCUS_LABELS } from '@/components/cycling/coach-memory-types';
 import { RecoveryBlockSchema, formatRecoveryBlock } from '@/ai/recovery-block';
+import { NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE } from './session-generation-guardrails';
 
 /**
  * UN objectif retenu pour ce plan — daté (course/cyclosportive/camp,
@@ -285,6 +286,7 @@ Principes de périodisation à respecter :
   D'ENTRAÎNEMENT RÉCENT/CETTE SEMAINE, proximité d'un objectif). Pour une semaine qui suit simplement la
   progression classique base→build→peak→taper sans signal particulier, dis-le simplement (ex. "Montée
   de volume progressive après la phase base.") plutôt que de laisser le champ vide.
+- ${NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE}
 ${parsedInput.includeStrengthTraining ? `- ${STRENGTH_TRAINING_GUIDANCE}` : '- INCLURE_MUSCULATION=false (ou absent) : ne mets JAMAIS de champ targetStrengthMinutes sur aucune semaine.'}
 
 Réponds en français, avec UNIQUEMENT un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme

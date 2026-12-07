@@ -7,6 +7,7 @@ import { ChevronRight } from 'lucide-react'
 import { format } from 'date-fns'
 import { useTrainingPlan } from './use-training-plan'
 import { currentPlanWeek, computePlanProgress, PHASE_LABELS } from './training-plan-types'
+import { upcomingGoals, goalAnchorDate } from './coach-memory-types'
 import { PlanNextSessionsList } from './plan-next-sessions-list'
 import { DailyWorkoutTab } from './daily-workout-tab'
 import { PendingFeedbackBanner } from '@/components/coach/pending-feedback-banner'
@@ -36,7 +37,7 @@ import { DailyCoachNoteCard } from './daily-coach-note-card'
 // "Aujourd'hui" au sens de la nouvelle IA.
 export function TrainingPlanTab() {
   const {
-    activePlan, isLoadingPlan,
+    activePlan, isLoadingPlan, goals,
     generateWeekSessions, generatingSessionsForWeek, moveSessionDate, adjustSessionForLocation, adjustingLocationKey,
     addStrengthExercise, addStrengthExerciseSet,
     getSessionCompletion, sendSessionToIntervals, sendingSessionKey, canSendToIntervals,
@@ -49,7 +50,16 @@ export function TrainingPlanTab() {
     () => (week && week.sampleSessions ? week.sampleSessions.map((s, i) => getSessionCompletion(week, s, i)) : []),
     [week, getSessionCompletion]
   )
-  const planProgress = activePlan ? computePlanProgress(activePlan, week, currentWeekCompletions, today) : null
+  // Phase 0 (revue UX/engine §1.1, "J-7 vs 13 jours") : préfère la date LIVE
+  // de l'objectif daté le plus proche à `activePlan.eventDate` (instantané
+  // figé à la génération/recalibration) — même correctif que plan-tab.tsx,
+  // pour que cet en-tête et celui de /plan ne puissent plus jamais diverger
+  // entre eux ni du badge "J-x" par semaine. Gratuit : `goals` est déjà
+  // calculé par useTrainingPlan() (memory.goals), aucune nouvelle lecture.
+  const nearestGoal = upcomingGoals(goals, today)[0]
+  const planProgress = activePlan
+    ? computePlanProgress(activePlan, week, currentWeekCompletions, today, nearestGoal ? goalAnchorDate(nearestGoal) : null)
+    : null
 
   // Même garde qu'avant l'extraction (plan-tab.tsx a sa propre copie
   // identique pour SA vue — deux instances indépendantes de useTrainingPlan()

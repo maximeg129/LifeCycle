@@ -911,14 +911,28 @@ export function DailyWorkoutTab() {
                   {isSendingPlanSession ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                   {planSessionSent ? 'Ré-envoyer' : 'Envoyer sur Intervals.icu'}
                 </Button>
+                {/* Phase 0 (revue UX/engine §1.7) : deux boutons texte+icône
+                    côte à côte dans une colonne fixe de 200px débordaient
+                    ("Alternative" seul seule dépasse déjà la moitié
+                    disponible). Icône seule + aria-label/title — même
+                    correctif déjà appliqué une fois pour Valider/Fait du
+                    suivi en direct muscu (voir CLAUDE.md "Suivi en direct
+                    v3"), jamais un élargissement de colonne qui déséquilibrerait
+                    le ratio graphique/stats du hero-grid. */}
                 <div className="flex gap-2">
-                  <Button variant="outline" size="sm" onClick={() => setShowAlternativeForm(true)} className="flex-1 justify-center gap-1.5">
+                  <Button
+                    variant="outline" size="sm" onClick={() => setShowAlternativeForm(true)}
+                    className="flex-1 justify-center"
+                    aria-label="Proposer une séance alternative" title="Proposer une séance alternative"
+                  >
                     <Shuffle className="w-3.5 h-3.5" />
-                    Alternative
                   </Button>
-                  <Button variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength} className="flex-1 justify-center gap-1.5">
+                  <Button
+                    variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength}
+                    className="flex-1 justify-center"
+                    aria-label="Proposer une séance de musculation" title="Proposer une séance de musculation"
+                  >
                     {isGeneratingStrength ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Dumbbell className="w-3.5 h-3.5" />}
-                    Muscu
                   </Button>
                 </div>
               </div>

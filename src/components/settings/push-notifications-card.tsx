@@ -58,37 +58,49 @@ export function PushNotificationsCard() {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          Une séance de musculation loguée dans l&apos;app déclenche une analyse IA approfondie — le résultat
-          peut prendre quelques secondes, une notification vous prévient dès qu&apos;il est prêt même si vous
-          avez fermé l&apos;app entre-temps.
-        </p>
-        {permission === 'unsupported' && (
+        {permission === 'unsupported' ? (
           <p className="text-xs text-muted-foreground italic">Votre navigateur ne prend pas en charge les notifications push.</p>
-        )}
-        {!isConfigured && permission !== 'unsupported' && (
-          <p className="text-xs text-muted-foreground italic">Notifications non configurées côté serveur pour l&apos;instant.</p>
-        )}
-        {permission === 'denied' && (
-          <p className="text-xs text-destructive">
-            Notifications bloquées pour ce site — autorisez-les dans les réglages de votre navigateur pour les activer.
-          </p>
-        )}
-        {isConfigured && permission !== 'unsupported' && (
-          isEnabled ? (
-            <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50">
-              <p className="text-sm font-medium">Activées sur cet appareil</p>
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={handleDisable} disabled={disabling}>
-                {disabling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BellOff className="w-3.5 h-3.5" />}
-                Désactiver
+        ) : !isConfigured ? (
+          // Phase 0 (revue UX/engine §1.4) : "Notifications non configurées côté serveur" se lisait
+          // comme un simple caveat glissé SOUS une description qui présentait déjà la fonctionnalité
+          // comme pleinement opérationnelle — contradiction plutôt qu'un état honnête. Même discipline
+          // que MetricCard/isAvailable : l'état "indisponible" devient le contenu PRINCIPAL de la
+          // carte (pas un accessoire après coup), et le bouton "Activer" ne s'affiche plus du tout
+          // tant que ce n'est pas réellement opérationnel sur cet environnement.
+          <div className="rounded-xl bg-muted/50 p-4">
+            <p className="text-sm font-medium text-muted-foreground">Pas encore disponible</p>
+            <p className="text-xs text-muted-foreground/80 mt-1 leading-relaxed">
+              Cette fonctionnalité (notification quand une analyse IA de séance de musculation est prête)
+              nécessite une configuration côté serveur qui n&apos;a pas encore été faite sur cet environnement.
+            </p>
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Une séance de musculation loguée dans l&apos;app déclenche une analyse IA approfondie — le résultat
+              peut prendre quelques secondes, une notification vous prévient dès qu&apos;il est prêt même si vous
+              avez fermé l&apos;app entre-temps.
+            </p>
+            {permission === 'denied' && (
+              <p className="text-xs text-destructive">
+                Notifications bloquées pour ce site — autorisez-les dans les réglages de votre navigateur pour les activer.
+              </p>
+            )}
+            {isEnabled ? (
+              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50">
+                <p className="text-sm font-medium">Activées sur cet appareil</p>
+                <Button variant="outline" size="sm" className="gap-1.5" onClick={handleDisable} disabled={disabling}>
+                  {disabling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BellOff className="w-3.5 h-3.5" />}
+                  Désactiver
+                </Button>
+              </div>
+            ) : (
+              <Button className="gap-1.5 rounded-xl" onClick={handleEnable} disabled={isRegistering || permission === 'denied'}>
+                {isRegistering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
+                Activer les notifications
               </Button>
-            </div>
-          ) : (
-            <Button className="gap-1.5 rounded-xl" onClick={handleEnable} disabled={isRegistering || permission === 'denied'}>
-              {isRegistering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
-              Activer les notifications
-            </Button>
-          )
+            )}
+          </>
         )}
       </CardContent>
     </Card>

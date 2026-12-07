@@ -119,7 +119,7 @@ export function StravaCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-xs text-muted-foreground leading-relaxed">
-          Une fois connecté, chaque séance de musculation loguée dans le Journal (Coach) peut être exportée
+          Une fois connecté, chaque séance de musculation loguée dans le Journal (Activités) peut être exportée
           directement vers Strava, en plus d&apos;Intervals.icu — les sorties vélo continuent d&apos;arriver
           via Intervals.icu, jamais republiées ici.
         </p>

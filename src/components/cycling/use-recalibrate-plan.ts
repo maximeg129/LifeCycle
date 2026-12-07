@@ -24,7 +24,7 @@ import { errorEmitter } from '@/firebase/error-emitter'
 import { FirestorePermissionError } from '@/firebase/errors'
 import { buildCoachContext } from './coach-context'
 import { trainingPlanRecalibration } from '@/ai/flows/training-plan-recalibration-flow'
-import { weekNeedsRecalibration, computeActualWeeklyMinutes, diffPlanWeeks, applyRecalibration, defaultWeekRationale, type PlanWeek, type PlanWeekChange } from './training-plan-types'
+import { weekNeedsRecalibration, computeActualWeeklyMinutes, diffPlanWeeks, applyRecalibration, defaultWeekRationale, stripDateTokensFromPlanText, type PlanWeek, type PlanWeekChange } from './training-plan-types'
 import type { useCoachMemory } from './use-coach-memory'
 import type { useKJBudget } from './use-kj-budget'
 import type { useGovernor } from './use-governor'
@@ -174,9 +174,14 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       // Même repli déterministe que generate() (use-training-plan.ts) — le
       // prompt demande déjà un "pourquoi" pour CHAQUE semaine, mais une
       // instruction de prompt seule n'est jamais une garantie.
+      // Phase 0 (revue UX/engine, §1.1) : même filet de sécurité
+      // déterministe que generate() (use-training-plan.ts) — une règle de
+      // prompt seule (NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE) n'est jamais une
+      // garantie.
       const adjustedWeeks = output.adjustedWeeks.map((w) => ({
         ...w,
-        notes: w.notes || defaultWeekRationale(w.phase, w.targetWeeklyMinutes),
+        focus: stripDateTokensFromPlanText(w.focus) ?? w.focus,
+        notes: stripDateTokensFromPlanText(w.notes) || defaultWeekRationale(w.phase, w.targetWeeklyMinutes),
         // null → undefined — même conversion que use-generate-week-sessions.ts
         // pour ce même champ, désormais nullable côté schéma (voir le
         // commentaire sur PlanWeekContentSchema.targetStrengthMinutes).
@@ -188,7 +193,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       const entry: PlanRecalibrationEntry = {
         date: todayId,
         throughWeekNumber,
-        summary: output.summary,
+        summary: stripDateTokensFromPlanText(output.summary) ?? output.summary,
         recommendation: output.recommendation,
         reasons: output.reasons,
         changes,
