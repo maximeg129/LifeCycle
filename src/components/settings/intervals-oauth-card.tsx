@@ -116,6 +116,16 @@ export function IntervalsOAuthCard() {
           autorise uniquement Intervals.icu à prévenir cette app dès qu&apos;une sortie est prête, pour
           déclencher son analyse IA automatiquement et vous notifier (voir la carte Notifications push).
         </p>
+        {/* Phase 0 (revue UX/engine §1.1) : "Analyser"/"Régénérer" (Journal) existait déjà sans
+            jamais expliquer sa différence avec cette analyse automatique — ça pouvait se lire comme
+            une contradiction (deux analyses, deux résultats) plutôt que comme deux profondeurs
+            volontairement distinctes. */}
+        <p className="text-xs text-muted-foreground/80 leading-relaxed">
+          Cette analyse automatique est volontairement plus légère que &quot;Analyser&quot;/&quot;Régénérer&quot;
+          dans le Journal — elle n&apos;a pas accès au détail seconde par seconde de la sortie (zones,
+          durabilité, découplage cardiaque). Pour l&apos;analyse la plus complète, régénérez-la manuellement
+          depuis le Journal.
+        </p>
         {isConnected ? (
           <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50">
             <div>

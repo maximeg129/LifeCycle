@@ -781,13 +781,28 @@ export interface PlanProgress {
   sessionsTotal: number
 }
 
+// Phase 0 (revue UX/engine §1.1, "J-7 vs 13 jours") : `plan.eventDate` est un
+// INSTANTANÉ figé à la génération/recalibration du plan (voir le commentaire
+// sur TrainingPlanDoc.eventDate — "reste single-goal... pour que tout code
+// existant continue de fonctionner"), jamais mis à jour si l'athlète ajoute/
+// modifie un objectif ensuite (Stella, l'éditeur d'objectifs). `describeGoalProximity`/
+// `nearestGoalProximityForWeek` (plus bas) lisent eux déjà `memory.goals` EN
+// DIRECT — donc deux sources qui peuvent légitimement diverger, exactement
+// la contradiction observée par la revue. `liveNearestGoalAnchorDate`
+// (optionnel, rétrocompatible — absent/`null`, comportement IDENTIQUE à
+// avant ce correctif) laisse l'appelant passer `goalAnchorDate(upcomingGoals(memory.goals,
+// todayIso)[0])` : quand fourni, PRÉFÉRÉ à `plan.eventDate` pour
+// `daysRemaining` — jamais l'inverse, pour que l'en-tête affiche toujours la
+// même distance que le badge "J-x" par semaine plutôt qu'un chiffre figé.
 export function computePlanProgress(
   plan: { eventDate: string },
   currentWeek: PlanWeek | null,
   completions: SessionCompletion[],
-  todayIso: string
+  todayIso: string,
+  liveNearestGoalAnchorDate?: string | null
 ): PlanProgress {
-  const daysRemaining = differenceInCalendarDays(new Date(`${plan.eventDate}T00:00:00`), new Date(`${todayIso}T00:00:00`))
+  const effectiveEventDate = liveNearestGoalAnchorDate ?? plan.eventDate
+  const daysRemaining = differenceInCalendarDays(new Date(`${effectiveEventDate}T00:00:00`), new Date(`${todayIso}T00:00:00`))
   const sessions = currentWeek?.sampleSessions ?? []
   const sessionsTotal = sessions.length
   const sessionsDone = completions.filter((c) => c.status === 'done').length
@@ -1417,6 +1432,35 @@ export function stripWeekdayMentions(title: string): string {
   return title.replace(WEEKDAY_WORD_PATTERN, '').replace(/\s{2,}/g, ' ').trim() || title
 }
 
+const ISO_DATE_TOKEN_PATTERN = /\b\d{4}-\d{2}-\d{2}\b/g
+
+/**
+ * Filet de sécurité déterministe pour le texte NARRATIF d'une semaine
+ * (notes/focus/warnings/summary) — complète NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE
+ * (session-generation-guardrails.ts), même discipline que
+ * stripWeekdayMentions/flagFtpTestWeek : une règle de prompt seule n'est
+ * jamais une garantie. Contrairement à stripWeekdayMentions (une séance,
+ * un titre court, segments bien délimités par des tirets), ce texte est une
+ * phrase complète — retirer un segment entier casserait la grammaire plus
+ * souvent qu'il ne la corrigerait. Retire donc uniquement les jetons SANS
+ * AMBIGUÏTÉ, en place, sans toucher au reste de la phrase : une date ISO
+ * explicite (yyyy-MM-dd — le modèle n'a structurellement aucune raison d'en
+ * produire une, les bornes de semaine ne sont jamais données comme une
+ * date à citer) et un jour de semaine isolé. Ne tente JAMAIS de deviner une
+ * date en toutes lettres ("14 mars", "mi-saison") — un pari aussi fragile
+ * que celui déjà abandonné pour §1.7 (isReimportedStrengthActivityType,
+ * liste blanche écartée faute de données suffisantes) : un faux positif
+ * (un mois cité dans un autre contexte) coûterait plus cher que le gain.
+ */
+export function stripDateTokensFromPlanText(text: string | null | undefined): string | null | undefined {
+  if (!text) return text
+  let result = text.replace(ISO_DATE_TOKEN_PATTERN, '').replace(/\s{2,}/g, ' ').trim()
+  if (WEEKDAY_WORD_PATTERN.test(result)) {
+    result = result.replace(WEEKDAY_WORD_PATTERN, '').replace(/\s{2,}/g, ' ').trim()
+  }
+  return result || text
+}
+
 const FTP_TEST_RECOMMENDATION_NOTE =
   'Test FTP (ou effort maximal ~20 min) recommandé cette semaine — pour calibrer les % de la suite du plan sur une référence à jour.'
 
@@ -1711,7 +1755,21 @@ export function enforceGoalWeekPhase(weeks: PlanWeek[], goals: PlanGoalForTaperi
     const eventNames = forcedEventNamesByWeekIndex.get(i)
     if (!eventNames) return w
     const note = `Phase forcée à "Pic" pour correspondre au jour de ${eventNames.join(' / ')}.`
-    return { ...w, phase: 'peak', notes: w.notes ? `${w.notes} ${note}` : note }
+    // Phase 0 (revue UX/engine §1.1) : `focus` a été écrit par l'IA pour la
+    // phase D'ORIGINE de cette semaine (ex. "Reprise progressive modérée",
+    // une phase 'build') — le laisser intact après avoir forcé `phase` à
+    // 'peak' ci-dessus produirait exactement l'auto-contradiction observée
+    // par la revue ("Taper Calpe... 4.7h" affiché sous un badge "Pic").
+    // Réécrit déterministiquement (jamais un appel IA ici —
+    // enforceGoalWeekPhase reste une fonction pure, sans effet de bord) pour
+    // que le focus affiché corresponde toujours à la phase réellement
+    // stockée. targetWeeklyMinutes n'est volontairement PAS retouché ici :
+    // un plancher de volume propre à un CAMP (par opposition à un simple
+    // jour de course/cyclosportive) a besoin de connaître sa durée
+    // (`goalDayOccurrences`) pour être honnête — reste Phase 1 (nouvelle
+    // valeur 'camp' de PlanPhase), pas glissé dans ce correctif Phase 0.
+    const focus = `Semaine de ${eventNames.join(' / ')} — phase "Pic", priorité à l'objectif.`
+    return { ...w, phase: 'peak', focus, notes: w.notes ? `${w.notes} ${note}` : note }
   })
 }
 

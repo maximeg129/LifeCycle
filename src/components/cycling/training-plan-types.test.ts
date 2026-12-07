@@ -30,6 +30,7 @@ import {
   groupRollingDaysByWeek,
   pastPlanSessions,
   stripWeekdayMentions,
+  stripDateTokensFromPlanText,
   flagFtpTestWeek,
   buildPhaseSegments,
   phaseSegmentLabel,
@@ -803,6 +804,25 @@ describe('computePlanProgress', () => {
     const result = computePlanProgress(plan, withSessions, [completion('done')], today)
     expect(result).toEqual({ daysRemaining: 14, weekCompletionPercent: 100, sessionsDone: 1, sessionsTotal: 1 })
   })
+
+  // Phase 0 (revue UX/engine §1.1) : "J-7 (badge de semaine) vs 13 jours
+  // (en-tête)" — plan.eventDate est un instantané figé, memory.goals est
+  // live. liveNearestGoalAnchorDate laisse l'appelant faire converger les
+  // deux sur la même source.
+  it('prefers the live nearest-goal anchor date over the stale plan.eventDate when provided', () => {
+    const result = computePlanProgress(plan, null, [], today, '2026-10-08')
+    expect(result.daysRemaining).toBe(7)
+  })
+
+  it('falls back to plan.eventDate when the live anchor date is null — unchanged behavior', () => {
+    const result = computePlanProgress(plan, null, [], today, null)
+    expect(result.daysRemaining).toBe(14)
+  })
+
+  it('falls back to plan.eventDate when the live anchor date is omitted entirely — backward compatible', () => {
+    const result = computePlanProgress(plan, null, [], today)
+    expect(result.daysRemaining).toBe(14)
+  })
 })
 
 describe('computeWeeklyAdherence', () => {
@@ -1313,6 +1333,44 @@ describe('stripWeekdayMentions', () => {
   })
 })
 
+describe('stripDateTokensFromPlanText', () => {
+  it('removes an ISO date token in the middle of a sentence', () => {
+    expect(stripDateTokensFromPlanText('Semaine de reprise avant le 2026-03-14, volume réduit.')).toBe(
+      'Semaine de reprise avant le , volume réduit.'
+    )
+  })
+
+  it('removes an isolated weekday mention', () => {
+    expect(stripDateTokensFromPlanText('Séance clé prévue mardi cette semaine.')).toBe(
+      'Séance clé prévue cette semaine.'
+    )
+  })
+
+  it('removes both an ISO date and a weekday when both are present', () => {
+    expect(stripDateTokensFromPlanText('Objectif le 2026-03-14, lundi probablement.')).toBe('Objectif le , probablement.')
+  })
+
+  it('leaves text with no date/weekday token untouched', () => {
+    expect(stripDateTokensFromPlanText('Montée de volume progressive après la phase base.')).toBe(
+      'Montée de volume progressive après la phase base.'
+    )
+  })
+
+  it('never invents a spelled-out date like "14 mars" or "mi-saison" (documented limitation)', () => {
+    expect(stripDateTokensFromPlanText('Semaine de reprise, 14 mars approche.')).toBe('Semaine de reprise, 14 mars approche.')
+  })
+
+  it('passes through null/undefined/empty unchanged', () => {
+    expect(stripDateTokensFromPlanText(null)).toBeNull()
+    expect(stripDateTokensFromPlanText(undefined)).toBeUndefined()
+    expect(stripDateTokensFromPlanText('')).toBe('')
+  })
+
+  it('never returns an empty string when the whole text was just a date token', () => {
+    expect(stripDateTokensFromPlanText('2026-03-14')).toBe('2026-03-14')
+  })
+})
+
 describe('flagFtpTestWeek', () => {
   function weeksOf(phases: PlanWeekContent['phase'][]): PlanWeek[] {
     const skeleton = buildPlanWeekSkeleton('2026-08-28', phases.length)
@@ -1479,6 +1537,25 @@ describe('enforceGoalWeekPhase', () => {
     const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'Course A', anchorDate: weeks[2].endDate }])
     expect(forced[2].phase).toBe('taper')
     expect(forced[2].notes).toBeUndefined()
+    // Phase 0 (revue UX/engine §1.1) : focus n'a pas non plus besoin d'être
+    // réécrit — rien n'a été forcé, donc rien n'est potentiellement
+    // contradictoire.
+    expect(forced[2].focus).toBe('x')
+  })
+
+  // Phase 0 (revue UX/engine §1.1) : "Taper Calpe... 4.7h" auto-contradiction
+  // — le focus généré pour la phase D'ORIGINE (ex. "Reprise progressive" en
+  // phase 'build') ne doit jamais survivre intact une fois la phase forcée
+  // à 'peak', sinon l'athlète voit un badge "Pic" au-dessus d'un texte qui
+  // décrit encore la phase précédente.
+  it('rewrites the stale focus text when the phase is forced, so it never contradicts the new "peak" badge', () => {
+    const weeks = weeksOf(['base', 'build', 'build'])
+    weeks[2] = { ...weeks[2], focus: 'Reprise progressive modérée après la phase de base.' }
+    const forced = enforceGoalWeekPhase(weeks, [{ eventName: 'Millars', anchorDate: weeks[2].endDate }])
+    expect(forced[2].phase).toBe('peak')
+    expect(forced[2].focus).not.toBe('Reprise progressive modérée après la phase de base.')
+    expect(forced[2].focus).toContain('Millars')
+    expect(forced[2].focus.toLowerCase()).toContain('pic')
   })
 
   it('leaves every other week untouched', () => {
@@ -1505,6 +1582,8 @@ describe('enforceGoalWeekPhase', () => {
     expect(forced[2].phase).toBe('peak')
     expect(forced[2].notes).toContain('Course A')
     expect(forced[2].notes).toContain('Course B')
+    expect(forced[2].focus).toContain('Course A')
+    expect(forced[2].focus).toContain('Course B')
   })
 
   it('silently skips a goal dated beyond the plan — out of scope for this plan', () => {

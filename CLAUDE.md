@@ -6660,6 +6660,126 @@ Aucune nouvelle logique pure, aucun test touché (changement de constante + câb
 sandbox** (pas d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur à son prochain usage réel de
 n'importe quel flow coach.
 
+## Revue externe (document de redesign complet) — Phase 0 : correctifs de cohérence sans changement d'architecture
+
+Retour utilisateur : un nouveau document de revue externe complet (`LifeCycle_Pro_Review_and_
+Redesign_Spec.md`, §7 "Prompt to paste into Claude Code") demandait explicitement un processus en
+trois temps : (1) vérifier chaque constat contre le code réel, écrire `docs/review-verification.md`
+(fait, chaque finding classé Confirmed/Partially confirmed/Not reproducible/Architecture conflict
+avec citation fichier+ligne) ; (2) proposer un plan Phase 0 (correctifs de cohérence, aucun
+changement d'architecture) + Phase 1 (moteur du plan : phase "camp", cohérence narrative/calendaire)
+et attendre validation avant tout code ; (3) implémenter, jamais passer à une phase suivante sans
+redemander. `AskUserQuestion` (3 questions) avant de coder : construire Phase 0 ET Phase 1 dans la
+même PR (retenu) ; le correctif "semaine de camp" devrait "auto-régénérer via planWeekSessions."
+
+**⚠️ Correction honnête sur la portée de la 3ᵉ réponse, découverte en construisant le correctif** —
+`planWeekSessions` compose les SÉANCES d'une semaine (`sampleSessions`) à partir de son `phase`/
+`focus`/`targetWeeklyMinutes` déjà fixés : il ne les RÉÉCRIT jamais lui-même, donc "régénérer via
+planWeekSessions" la semaine où `enforceGoalWeekPhase` force la phase à "Pic" n'aurait rien changé
+au VRAI bug observé par la revue ("Taper Calpe... 4.7h" — le `focus`/`targetWeeklyMinutes` d'ORIGINE,
+écrits pour une phase différente, restaient affichés sous le badge "Pic" forcé). Implémenté à la
+place le correctif qui ferme réellement cette contradiction (voir ci-dessous, point 3) — jamais un
+appel IA supplémentaire qui n'aurait pas résolu le symptôme décrit, cohérent avec la discipline déjà
+actée ailleurs dans ce fichier : "jamais fabriquer un correctif qui ne corrige pas réellement la
+cause confirmée." Le plancher de volume spécifique à un VRAI camp multi-jours (par opposition à un
+simple jour de course) reste Phase 1 (nouvelle valeur `'camp'` de `PlanPhase`) — pas construit ici,
+sa propre PR future.
+
+**1. Garde-fous de date/jour de semaine pour le texte NARRATIF du plan** (`session-generation-
+guardrails.ts`) — `SESSION_TARGET_VOCABULARY_GUIDANCE`/`NO_WEEKDAY_IN_SESSION_TEXT_GUIDANCE` étaient
+déjà interpolées dans 3 flows (`plan-week-sessions-flow.ts`, `daily-workout-recommendation-flow.ts`,
+`rolling-window-adjustment-flow.ts`) — jamais dans `training-plan-generation-flow.ts`/
+`training-plan-recalibration-flow.ts`, les deux SEULS flows qui produisent le texte `notes`/`focus`/
+`warnings`/`summary` d'une SEMAINE entière, exactement où la revue a observé des dates/jours
+inventés ("se termine dimanche 2026-12-19"). `NO_WEEKDAY_IN_SESSION_TEXT_GUIDANCE` ne couvrait que le
+texte d'UNE séance (titre/rationale) — nouvelle règle sœur, **`NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE`**,
+scopée au texte narratif de SEMAINE : interdit un jour de semaine ET une date calendaire précise ou
+approximative ("le 14 mars", "mi-saison") dans `notes`/`focus`/`warnings`/`summary`, en faveur d'une
+position RELATIVE ("dernière semaine avant l'objectif principal") — le modèle ne reçoit les bornes
+de date de chaque semaine qu'en repère indicatif, jamais une garantie que sa numérotation
+correspondra exactement à ce qui sera réellement affiché (recalibration possible après coup).
+Interpolée dans les deux flows manquants.
+
+**2. Filet de sécurité déterministe EN PLUS** (`stripDateTokensFromPlanText()`, `training-plan-
+types.ts`, pur/testé) — même discipline que `stripWeekdayMentions()`/`flagFtpTestWeek()` : une règle
+de prompt seule n'est jamais une garantie. Contrairement à `stripWeekdayMentions` (un titre court,
+segments bien délimités par des tirets), ce texte est une phrase complète — retire donc uniquement
+les jetons SANS AMBIGUÏTÉ, en place, sans casser la grammaire autour : une date ISO explicite
+(`yyyy-MM-dd`, que le modèle n'a structurellement aucune raison de produire) et un jour de semaine
+isolé. Ne tente JAMAIS de deviner une date en toutes lettres ("14 mars") — même pari fragile déjà
+écarté pour `isReimportedStrengthActivityType` (§1.7 d'une revue externe précédente). Appliqué à
+`focus`/`notes`/`summary`/`warnings` dans `use-training-plan.ts`'s `generate()` ET
+`use-recalibrate-plan.ts`'s `runRecalibration()` — jamais aux avertissements 100% déterministes
+(`checkGoalTapering`), qui citent déjà des faits réels.
+
+**3. `enforceGoalWeekPhase` réécrit aussi le `focus` contradictoire** (`training-plan-types.ts`) —
+voir la correction de portée ci-dessus. Quand la phase d'une semaine est forcée à `'peak'` (jour de
+l'objectif tombant dans une semaine encore "base"/"build"), son `focus` — écrit par l'IA pour la
+phase D'ORIGINE — est désormais réécrit déterministiquement ("Semaine de {eventName} — phase 'Pic',
+priorité à l'objectif.") en plus de la note déjà ajoutée, pour que le texte affiché ne contredise
+plus jamais le badge de phase réellement stocké. `targetWeeklyMinutes` n'est volontairement PAS
+retouché ici — un plancher honnête pour un vrai camp a besoin de connaître sa durée
+(`goalDayOccurrences`), reste Phase 1.
+
+**4. `plan.eventDate` figé vs objectif le plus proche EN DIRECT** (`computePlanProgress()`,
+`training-plan-types.ts`) — root cause du "J-7 (badge de semaine) vs 13 jours (en-tête)" : `plan.
+eventDate` est un instantané capturé une seule fois à la génération/recalibration (jamais mis à jour
+si un objectif est ajouté/modifié ensuite via Stella ou l'éditeur), alors que `describeGoalProximity`/
+`nearestGoalProximityForWeek` lisent déjà `memory.goals` EN DIRECT pour le badge par semaine — deux
+sources qui peuvent légitimement diverger. Nouveau 5ᵉ paramètre optionnel
+`liveNearestGoalAnchorDate` (rétrocompatible, `undefined`/`null` → comportement identique à avant) :
+`training-plan-tab.tsx`/`plan-tab.tsx` passent désormais `goalAnchorDate(upcomingGoals(goals,
+today)[0])` — gratuit, `goals` est déjà exposé par `useTrainingPlan()` (`memory.goals`), aucune
+nouvelle lecture Firestore.
+
+**5. `/settings` : la distinction "Analyser" (manuel, Journal) vs analyse automatique (webhook)
+enfin nommée** (`intervals-oauth-card.tsx`) — une ligne honnête sous la description existante :
+l'analyse automatique est volontairement plus légère (pas de flux seconde par seconde — zones,
+durabilité, découplage), "Analyser"/"Régénérer" dans le Journal reste le chemin complet. Ne se lisait
+plus comme deux analyses contradictoires mais comme deux profondeurs assumées.
+
+**6. Débordement des boutons Alternative/Muscu** (`daily-workout-tab.tsx`, carte "séance du jour"
+vélo, colonne fixe 200px) — deux boutons texte+icône côte à côte y débordaient déjà ("Alternative"
+seul dépasse la moitié disponible). Icône seule + `aria-label`/`title` — même correctif déjà
+appliqué une fois pour Valider/Fait du suivi en direct muscu (voir "Suivi en direct v3" plus haut),
+jamais un élargissement de colonne qui aurait déséquilibré le ratio graphique/stats du hero-grid.
+
+**7. "Journal (Coach)" → "Journal (Activités)"** (`strava-card.tsx`) — nom d'onglet périmé depuis la
+restructuration complète de la nav (voir "Refonte complète (lifecycle-ui-reference.html)" plus haut
+— Coach a disparu, Activités l'a remplacé).
+
+**8. Carte "Notifications push" qualifiée plutôt que présentée comme opérationnelle**
+(`push-notifications-card.tsx`) — "Notifications non configurées côté serveur pour l'instant" vivait
+jusqu'ici comme une simple ligne italique SOUS une description qui présentait déjà la fonctionnalité
+comme pleinement fonctionnelle. Même discipline que `MetricCard`/`isAvailable` : l'état
+"indisponible" devient le contenu PRINCIPAL de la carte (pas un accessoire après coup) quand
+`!isConfigured`, et le bouton "Activer" ne s'affiche plus du tout tant que ce n'est pas réellement
+opérationnel sur cet environnement.
+
+**Explicitement pas dans cette PR, documenté plutôt que glissé sans le dire** — un `daysUntil()`
+partagé (déjà de facto le cas : les deux call sites passent maintenant par la même
+`computePlanProgress`/`goalAnchorDate`, voir point 4 — aucun 3ᵉ calcul divergent à corriger) ; la
+localisation "domicile" vide sans bandeau explicatif (`weather-preferences-card.tsx`) ; le fetch
+`GEAR_HISTORY_OLDEST`/le waterfall `IntervalsProvider` (confirmés réels mais déjà une fois par
+session, pas par navigation — voir `docs/review-verification.md` §1.5, performance pure, hors scope
+"correctness hotfix") — chacun noté dans `docs/review-verification.md` pour une future pièce, jamais
+promu dans cette liste de 8 pour rester dans le scope validé.
+
+Tests (`training-plan-types.test.ts`, 12 nouveaux : `stripDateTokensFromPlanText` ×7,
+`enforceGoalWeekPhase` focus ×2 (+ 2 tests existants étendus), `computePlanProgress`
+`liveNearestGoalAnchorDate` ×3) — 1218/1218 au total, tsc/eslint/build clean. Comme pour les
+correctifs de prompt précédents de ce fichier, les points 1 et (en partie) 2 restent invérifiables
+en conditions réelles sans `ANTHROPIC_API_KEY` — le filet de sécurité déterministe (point 2) et les
+points 3/4 sont garantis par construction (logique pure testée), le reste à confirmer par
+l'utilisateur à la prochaine génération/recalibration réelle d'un plan proche d'un objectif daté.
+
+**Phase 1 (moteur du plan : phase "camp" dédiée) reste une PR séparée**, pas glissée ici malgré la
+réponse initiale "les deux dans la même PR" — la correction de portée du point 3 ci-dessus (pas
+d'appel `planWeekSessions`, un correctif plus ciblé) a réduit le scope Phase 0 réellement nécessaire
+à une taille raisonnable et autonome ; ajouter une 6ᵉ valeur de `PlanPhase` (`'camp'`) toucherait en
+plus `PHASE_LABELS`/`PHASE_BADGE_CLASS`/`PlanPhaseBar`/les enums de prompt des deux flows et mérite
+sa propre revue, sans bloquer la livraison des 8 correctifs ci-dessus.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

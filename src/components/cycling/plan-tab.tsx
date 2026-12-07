@@ -229,7 +229,13 @@ export function PlanTab() {
     () => (week && week.sampleSessions ? week.sampleSessions.map((s, i) => getSessionCompletion(week, s, i)) : []),
     [week, getSessionCompletion]
   )
-  const planProgress = activePlan ? computePlanProgress(activePlan, week, currentWeekCompletions, today) : null
+  // Phase 0 (revue UX/engine §1.1) : préfère la date LIVE de l'objectif le
+  // plus proche (déjà calculée ci-dessus pour les cases à cocher) à
+  // `activePlan.eventDate` (instantané figé) — voir le commentaire sur
+  // computePlanProgress pour le détail complet du bug "J-7 vs 13 jours".
+  const planProgress = activePlan
+    ? computePlanProgress(activePlan, week, currentWeekCompletions, today, upcoming[0] ? goalAnchorDate(upcoming[0]) : null)
+    : null
 
   useEffect(() => {
     if (selectedWeekNumber != null || !activePlan) return

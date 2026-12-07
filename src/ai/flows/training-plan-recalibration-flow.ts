@@ -30,6 +30,7 @@ import { type FlowResult } from '@/ai/anthropic';
 import { invokeCoachJson } from '@/ai/coach/invokeCoach';
 import { withCoachOutputContract } from '@/ai/coach/outputContract';
 import { RecoveryBlockSchema, formatRecoveryBlock } from '@/ai/recovery-block';
+import { NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE } from './session-generation-guardrails';
 
 const PlanPhaseEnum = z.enum(['base', 'build', 'peak', 'taper', 'recovery']);
 
@@ -192,6 +193,7 @@ Règles impératives :
 - "notes" de CHAQUE semaine de adjustedWeeks doit toujours porter un court "pourquoi" (1 phrase), pas
   seulement en cas de changement — si une semaine reste identique au plan initial, dis-le simplement
   (ex. "Inchangée — la progression reste adaptée.") plutôt que de laisser le champ vide.
+- ${NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE}
 - Honnêteté face aux données réelles : si le CTL fourni a visiblement baissé récemment, si le TSB est très
   négatif, ou si RÉCUPÉRATION RÉCENTE montre une tendance défavorable, "summary" doit le dire explicitement
   plutôt que de qualifier la trajectoire de "solide"/"sur la bonne voie" sans mentionner ce signal contraire.
