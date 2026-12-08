@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computePowerZoneDistribution7, computePowerZoneDistribution3, lowIntensityPct, POWER_ZONES_7, POWER_ZONES_3 } from './zones'
+import { computePowerZoneDistribution7, computePowerZoneDistribution3, lowIntensityPct, powerZoneWattRanges, POWER_ZONES_7, POWER_ZONES_3 } from './zones'
 
 describe('computePowerZoneDistribution7', () => {
   it('buckets each watt sample into its Coggan zone (%FTP)', () => {
@@ -77,5 +77,30 @@ describe('lowIntensityPct', () => {
       { id: 'zone3' as const, label: 'Haute intensité', seconds: 0 },
     ]
     expect(lowIntensityPct(buckets)).toBeNull()
+  })
+})
+
+describe('powerZoneWattRanges', () => {
+  it('converts the 7 Coggan %FTP bounds to real watts for a given FTP', () => {
+    const ranges = powerZoneWattRanges(200)
+    expect(ranges).toHaveLength(7)
+    expect(ranges[0]).toEqual({ zone: 1, label: 'Récupération', minPct: 0, maxPct: 55, minWatts: 0, maxWatts: 110 })
+    expect(ranges[3]).toEqual({ zone: 4, label: 'Seuil', minPct: 90, maxPct: 105, minWatts: 180, maxWatts: 210 })
+    // Zone 7 has no upper %FTP bound — it must not get an invented ceiling.
+    expect(ranges[6]).toEqual({ zone: 7, label: 'Neuromusculaire', minPct: 150, maxPct: null, minWatts: 300, maxWatts: null })
+  })
+
+  it('rounds to the nearest watt rather than showing fractional watts', () => {
+    const ranges = powerZoneWattRanges(237)
+    // zone2 55-75% of 237 = 130.35 / 177.75
+    expect(ranges[1].minWatts).toBe(130)
+    expect(ranges[1].maxWatts).toBe(178)
+  })
+
+  it('returns an empty list without a known/positive FTP — never a guessed range', () => {
+    expect(powerZoneWattRanges(null)).toEqual([])
+    expect(powerZoneWattRanges(undefined)).toEqual([])
+    expect(powerZoneWattRanges(0)).toEqual([])
+    expect(powerZoneWattRanges(-10)).toEqual([])
   })
 })

@@ -43,6 +43,37 @@ export const POWER_ZONES_7: PowerZoneDef[] = [
   { zone: 7, label: 'Neuromusculaire', minPct: 150, maxPct: null },
 ]
 
+export interface PowerZoneWattRange {
+  zone: number
+  label: string
+  minPct: number
+  maxPct: number | null
+  minWatts: number
+  maxWatts: number | null
+}
+
+/**
+ * POWER_ZONES_7 converti en watts réels pour une FTP donnée — retour
+ * utilisateur : "add under the user profile the power zones so this is
+ * done to ensure we are talking of same zone as per what is in intervals."
+ * Mêmes bornes %FTP (Coggan, R16/S01) que `completedRideZone()`/
+ * `computePowerZoneDistribution7()` — jamais une deuxième échelle inventée
+ * pour cet affichage, juste la conversion en watts de la même table.
+ * `[]` sans FTP connue/positive — jamais une plage calculée depuis un FTP
+ * de 0 ou négatif.
+ */
+export function powerZoneWattRanges(ftp: number | null | undefined, zones: PowerZoneDef[] = POWER_ZONES_7): PowerZoneWattRange[] {
+  if (!ftp || ftp <= 0) return []
+  return zones.map((z) => ({
+    zone: z.zone,
+    label: z.label,
+    minPct: z.minPct,
+    maxPct: z.maxPct,
+    minWatts: Math.round((ftp * z.minPct) / 100),
+    maxWatts: z.maxPct == null ? null : Math.round((ftp * z.maxPct) / 100),
+  }))
+}
+
 export type ThreeZoneId = 'zone1' | 'zone2' | 'zone3'
 
 export interface ThreeZoneDef {
