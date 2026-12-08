@@ -101,8 +101,15 @@ describe('zoneForPct', () => {
 })
 
 describe('completedRideZone', () => {
+  // ⚠️ icu_intensity is Intervals.icu's own raw field — already a %FTP on a
+  // ~0-150 scale (confirmed via real API samples indexed on the Intervals.icu
+  // forum, e.g. "icu_intensity": 86.04798), NOT a 0-1 fraction. These fixtures
+  // use realistic percent-scale values on purpose — a previous version of
+  // this test used a fraction (0.85) and still "passed" under the bug
+  // (completedRideZone multiplied it by 100 again), which is exactly how
+  // this double-scaling defect went unnoticed. See CLAUDE.md.
   it('prefers icu_intensity when present', () => {
-    const zone = completedRideZone({ icu_intensity: 0.85 }, 250)
+    const zone = completedRideZone({ icu_intensity: 85 }, 250)
     expect(zone?.label).toBe('Tempo')
   })
 
@@ -115,6 +122,31 @@ describe('completedRideZone', () => {
   it('returns null when neither icu_intensity nor a computable watts/ftp ratio is available', () => {
     expect(completedRideZone({}, 250)).toBeNull()
     expect(completedRideZone({ icu_average_watts: 200 }, null)).toBeNull()
+  })
+
+  // Bug réel corrigé — retour utilisateur, sortie "Three Sisters" (6 déc.) :
+  // une longue sortie d'endurance (icu_intensity réel ~65, donc IF 0.65)
+  // était classée Z7 "Neuromusculaire" au lieu de Z2 "Endurance"/Z3 "Tempo",
+  // parce que `completedRideZone` multipliait ce %FTP déjà réel par 100 une
+  // deuxième fois (85 * 100 = 8500% -> toujours Z7, quelle que soit la vraie
+  // intensité). Ce test fige le comportement correct pour n'importe quelle
+  // sortie d'endurance/tempo réaliste : jamais Z6/Z7 pour un IF modéré.
+  it('never misclassifies a moderate-intensity ride into Z6/Z7 (regression — "Three Sisters" bug)', () => {
+    // A long endurance ride: icu_intensity 65 means IF 0.65 — squarely Z2.
+    const endurance = completedRideZone({ icu_intensity: 65 }, 250)
+    expect(endurance?.zone).toBe(2)
+    expect(endurance?.label).toBe('Endurance')
+
+    // A tempo-leaning ride: icu_intensity 82 means IF 0.82 — Z3, not Z7.
+    const tempo = completedRideZone({ icu_intensity: 82 }, 250)
+    expect(tempo?.zone).toBe(3)
+    expect(tempo?.label).toBe('Tempo')
+
+    // Even a hard race-day IF (1.05 -> 105) stays in the plausible Z4/Z5
+    // range — never the unbounded top zone just because a real-world value
+    // happens to exceed 100.
+    const race = completedRideZone({ icu_intensity: 105 }, 250)
+    expect(race?.zone).toBeLessThanOrEqual(5)
   })
 })
 

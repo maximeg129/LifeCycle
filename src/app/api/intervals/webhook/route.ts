@@ -32,7 +32,7 @@ import {
   computePlanComplianceScore,
   type RideEfficiencyPoint,
 } from '@/domain/cycling/metrics/pro-ride-analysis';
-import { computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis } from '@/components/coach/ride-analysis-types';
+import { computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis, detectCorruptedZoneDistribution } from '@/components/coach/ride-analysis-types';
 import { computePowerZoneDistribution3 } from '@/domain/cycling/metrics/zones';
 
 /**
@@ -323,7 +323,11 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
   // flow.ts) filtrent déjà les entrées à 0 minute.
   const toZoneSeconds = <Z extends { label: string; seconds: number }>(zones: Z[] | null) =>
     zones?.map((z) => ({ ...z, minutes: Math.round((z.seconds / 60) * 10) / 10, pctOfRide: totalSeconds > 0 ? Math.round((z.seconds / totalSeconds) * 1000) / 10 : 0 }));
-  const powerZones = toZoneSeconds(computePowerZoneDistribution(watts, ftp));
+  // Capturé séparément (pas seulement via toZoneSeconds) pour le garde-fou
+  // de cohérence RPE/zone juste avant l'appel IA plus bas — voir
+  // detectCorruptedZoneDistribution, ride-analysis-types.ts.
+  const rawPowerZones = computePowerZoneDistribution(watts, ftp);
+  const powerZones = toZoneSeconds(rawPowerZones);
   const hrZones = toZoneSeconds(computeHrZoneDistribution(heartrate, activity.max_heartrate ?? null));
   const threeZoneDistribution = toZoneSeconds(computePowerZoneDistribution3(watts, ftp));
   const split = computeSplitAnalysis(watts) ?? undefined;
@@ -453,6 +457,17 @@ async function processActivityAnalyzed(event: IntervalsWebhookEvent): Promise<vo
   const next7Days = activePlanWeeks.length > 0 ? sessionsForNext7Days(activePlanWeeks, activityDate) : [];
   const next7DaysLines = next7Days.flatMap((day) => day.sessions.map((s) => `  - ${day.date} : ${s.session.title} (${s.session.durationMinutes} min, ${s.session.sessionKind === 'strength' ? 'muscu' : 'vélo'})`));
   const next7DaysPlannedText = next7DaysLines.length > 0 ? next7DaysLines.join('\n') : undefined;
+
+  // Garde-fou déterministe AVANT tout appel IA (même discipline que le
+  // chemin client, use-ride-analysis.ts — voir detectCorruptedZoneDistribution,
+  // ride-analysis-types.ts, pour le raisonnement complet) : jamais laisser
+  // le coach IA hériter silencieusement d'une distribution de zone
+  // incohérente avec le RPE déclaré.
+  const zoneSanity = detectCorruptedZoneDistribution(rawPowerZones, bestRpe(activity));
+  if (zoneSanity.corrupted) {
+    console.error(`[intervals-webhook] zone data sanity check failed for activity ${activityId}: ${zoneSanity.reason}`);
+    return;
+  }
 
   const result = await rideAnalysis({
     activity: {

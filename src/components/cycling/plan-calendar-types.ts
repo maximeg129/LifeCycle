@@ -198,16 +198,40 @@ export interface CompletedRideIntensityInput extends PowerFieldsLike {
  * Classification d'intensité pour une sortie RÉALISÉE, à partir de données
  * déjà chargées en liste (jamais un flux seconde-par-seconde — voir
  * l'avertissement en tête de fichier). Préfère `icu_intensity` (Intensity
- * Factor calculé par Intervals.icu lui-même = NP/FTP, déjà l'équivalent
- * d'un %FTP une fois ×100) ; à défaut, `bestAverageWatts()/ftp` (même
- * helper que le reste de l'app, jamais la puissance normalisée en premier
- * choix — voir son propre commentaire sur ce piège). Null si aucune des
- * deux n'est calculable (pas de FTP connu, pas de puissance) — le
- * calendrier affiche alors une marque "faite" neutre plutôt qu'une couleur
- * devinée.
+ * Factor calculé par Intervals.icu lui-même = NP/FTP) ; à défaut,
+ * `bestAverageWatts()/ftp` (même helper que le reste de l'app, jamais la
+ * puissance normalisée en premier choix — voir son propre commentaire sur
+ * ce piège). Null si aucune des deux n'est calculable (pas de FTP connu,
+ * pas de puissance) — le calendrier affiche alors une marque "faite"
+ * neutre plutôt qu'une couleur devinée.
+ *
+ * ⚠️ Bug réel corrigé : `icu_intensity` N'EST PAS une fraction 0-1 comme ce
+ * fichier le supposait (`* 100` ci-dessous avant correctif) — c'est déjà un
+ * %FTP sur une échelle ~0-150, confirmé via plusieurs exemples réels
+ * indexés du forum Intervals.icu (une réponse d'API montrant
+ * `"icu_intensity": 86.04798`, une fixture de test tierce avec
+ * `icu_intensity: 65.5914` — tous deux des nombres à deux chiffres,
+ * incompatibles avec une fraction qui plafonnerait autour de 1.1-1.5).
+ * Avec l'ancien `* 100`, N'IMPORTE QUELLE sortie réelle (icu_intensity
+ * typiquement 10-150) se retrouvait multipliée vers 1000-15000%, et
+ * `zoneForPct()` (zone 7 = borne haute `null`, donc "tout ce qui dépasse")
+ * classait alors SYSTÉMATIQUEMENT la sortie en Z7 — jamais une question de
+ * vraie intensité. Retour utilisateur, sortie "Three Sisters" (6 déc.) :
+ * attendu Z2-Z3 (endurance), obtenu Z7 — exactement ce bug, reproductible
+ * sur CHAQUE sortie dès que le flux ne pouvait pas être fetché pour une
+ * confirmation seconde-par-seconde indépendante (voir le garde-fou de
+ * cohérence ajouté dans ride-analysis-types.ts/use-ride-analysis.ts, qui
+ * compare désormais ce type de classification agrégée au RPE déclaré).
+ * Ce bug touchait toute la chaîne qui s'appuie sur cette fonction : la
+ * couleur du calendrier du plan (`sessionZone`), les "séances récentes"
+ * résumées pour le coach (`summarizeRecentSessions`, daily-workout-
+ * types.ts) ET l'historique d'entraînement 90j injecté dans la génération
+ * du plan (`buildTrainingHistorySummary`, training-history-types.ts) —
+ * chacune aurait affiché "100% du temps en Z7" pour n'importe quel
+ * athlète ayant son FTP réglé, pas seulement pour cette sortie précise.
  */
 export function completedRideZone(activity: CompletedRideIntensityInput, ftp: number | null | undefined): ZoneInfo | null {
-  if (activity.icu_intensity != null && activity.icu_intensity > 0) return zoneForPct(activity.icu_intensity * 100)
+  if (activity.icu_intensity != null && activity.icu_intensity > 0) return zoneForPct(activity.icu_intensity)
   if (ftp && ftp > 0) {
     const watts = bestAverageWatts(activity)
     if (watts != null) return zoneForPct((watts / ftp) * 100)

@@ -17,9 +17,9 @@ describe('buildTrainingHistorySummary', () => {
 
   it('aggregates volume/longest-ride/zone-distribution/RPE/rated% across a realistic window', () => {
     const activities: TrainingHistoryActivityLike[] = [
-      { start_date_local: '2026-01-05T08:00:00', moving_time: 7200, icu_intensity: 0.6 }, // 2h, Z2
-      { start_date_local: '2026-01-10T08:00:00', moving_time: 3600, icu_intensity: 1.0, icu_rpe: 7 }, // 1h, Z4
-      { start_date_local: '2026-01-20T08:00:00', moving_time: 10800, icu_intensity: 0.65 }, // 3h, Z2
+      { start_date_local: '2026-01-05T08:00:00', moving_time: 7200, icu_intensity: 60 }, // 2h, Z2 (icu_intensity already %FTP-scale, not a fraction)
+      { start_date_local: '2026-01-10T08:00:00', moving_time: 3600, icu_intensity: 100, icu_rpe: 7 }, // 1h, Z4
+      { start_date_local: '2026-01-20T08:00:00', moving_time: 10800, icu_intensity: 65 }, // 3h, Z2
       { start_date_local: '2026-01-25T08:00:00', moving_time: 9000, feel: 2 }, // 2.5h, no power -> unclassifiable
       { start_date_local: '2026-01-12T08:00:00', moving_time: 3600, type: 'WeightTraining' }, // excluded entirely
     ]
@@ -29,7 +29,7 @@ describe('buildTrainingHistorySummary', () => {
     expect(s.totalHours).toBe(8.5)
     expect(s.avgWeeklyHours).toBe(2.1) // 8.5h / (28/7=4 weeks)
     expect(s.longestRideHours).toBe(3)
-    expect(s.highIntensityCount).toBe(1) // only the icu_intensity=1.0 ride
+    expect(s.highIntensityCount).toBe(1) // only the icu_intensity=100 (IF 1.0) ride
     expect(s.zoneTimePct).toEqual({ 2: 83, 4: 17 }) // 300min/360 and 60min/360, the unclassifiable ride excluded from the base
     expect(s.volumeTrend).toBe('increasing') // first half 180min, second half 330min
     expect(s.avgRpe).toBe(7) // only one ride carries an RPE
@@ -83,8 +83,8 @@ describe('formatTrainingHistoryForPrompt', () => {
   it('assembles every computable field, and names the ceiling honestly when zone distribution is missing', () => {
     const withZones = buildTrainingHistorySummary(
       [
-        { start_date_local: '2026-01-05T08:00:00', moving_time: 7200, icu_intensity: 0.6 },
-        { start_date_local: '2026-01-10T08:00:00', moving_time: 3600, icu_intensity: 1.0, icu_rpe: 7 },
+        { start_date_local: '2026-01-05T08:00:00', moving_time: 7200, icu_intensity: 60 },
+        { start_date_local: '2026-01-10T08:00:00', moving_time: 3600, icu_intensity: 100, icu_rpe: 7 },
       ],
       200,
       REF,

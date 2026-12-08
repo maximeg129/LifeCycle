@@ -6780,6 +6780,126 @@ d'appel `planWeekSessions`, un correctif plus ciblé) a réduit le scope Phase 0
 plus `PHASE_LABELS`/`PHASE_BADGE_CLASS`/`PlanPhaseBar`/les enums de prompt des deux flows et mérite
 sa propre revue, sans bloquer la livraison des 8 correctifs ci-dessus.
 
+## Bug réel corrigé : `icu_intensity` double-scalé — n'importe quelle sortie classée Z7 ("Three Sisters")
+
+Retour utilisateur, verbatim : "Find where time-in-zone / zone distribution is built for the plan
+and coach prompts. Log the raw Intervals icu_zone_times (or equivalent) for the 6 Dec Three Sisters
+ride next to the labels the app assigns. Expected: most time in Z2-Z3, nothing meaningful in Z7.
+Fix the mapping. Add a test with a known activity. Then add a sanity check before calling the AI...
+give the AI an explicit zone list... require labels from that list only."
+
+**Étape 1, honnêtement limitée par ce sandbox** — aucun champ `icu_zone_times`/`zone_times`
+n'existe nulle part dans ce projet (confirmé par grep sur tout `src/`) : l'app ne lit jamais un champ
+de temps-en-zone pré-agrégé côté Intervals.icu, elle DÉRIVE elle-même cette distribution (flux watts
+seconde par seconde + FTP, ou `icu_intensity` quand le flux n'est pas disponible). Impossible
+d'extraire les vrais chiffres de la sortie "Three Sisters" (6 déc.) depuis ce sandbox — aucun accès
+réseau à Intervals.icu, aucune clé API personnelle disponible ici (même limite documentée partout
+ailleurs dans ce fichier). **Le diagnostic a donc été mené par lecture de code, puis confirmé par
+triangulation `WebSearch`** (même technique déjà établie plusieurs fois dans ce projet pour
+`feelToScore`/R15/`TEN_HAAF_COEFFICIENTS` — contourner un accès réseau direct bloqué en interrogeant
+un index déjà collecté) plutôt que deviné.
+
+**Root cause, confirmée** — `completedRideZone()` (`plan-calendar-types.ts`) calculait
+`zoneForPct(activity.icu_intensity * 100)`, sur l'hypothèse (jamais vérifiée) que `icu_intensity`
+serait une fraction 0-1 (0.85 = IF 0.85) qu'il faudrait convertir en %. Deux exemples réels
+indépendants, indexés du forum Intervals.icu, démentent cette hypothèse : une réponse d'API montrant
+`"icu_intensity": 86.04798`, une fixture de test tierce avec `icu_intensity: 65.5914` — tous deux des
+nombres à deux chiffres, incompatibles avec une fraction qui plafonnerait vers 1.1-1.5. `icu_intensity`
+est donc déjà un %FTP sur une échelle ~0-150, PAS une fraction. Avec l'ancien `* 100`, N'IMPORTE
+QUELLE sortie réelle (ex. une sortie d'endurance à IF 0.65, donc `icu_intensity` ≈ 65) se retrouvait
+multipliée vers 6500%, et `zoneForPct()` (Z7 a une borne haute `null`, "tout ce qui dépasse") classait
+alors SYSTÉMATIQUEMENT la sortie en Z7 — jamais une question de vraie intensité. Exactement le
+symptôme rapporté : "Expected: most time in Z2-Z3... obtenu Z7." Un test existant
+(`plan-calendar-types.test.ts`, `icu_intensity: 0.85` → "Tempo") "passait" précisément À CAUSE de ce
+bug (0.85 × 100 = 85, dans la fourchette Tempo) — masquant le défaut au lieu de le révéler, un piège
+de fixture déjà documenté ailleurs dans ce fichier pour d'autres bugs de cette famille.
+
+**Portée du bug, bien plus large que le seul calendrier** — `completedRideZone()` est le point de
+classification partagé par TROIS consommateurs, donc TOUS affectés :
+1. **La couleur du calendrier du plan** (`sessionZone`, `PlanWeekCalendar`/`PlanNextSessionsList`).
+2. **Les "séances récentes" résumées pour le coach** (`summarizeRecentSessions`, daily-workout-
+   types.ts) — le bloc "SÉANCES RÉCENTES" du prompt `dailyWorkoutRecommendation` citait donc une
+   fausse zone Z7 pour chaque sortie récente ayant son FTP réglé.
+3. **L'historique d'entraînement 90j injecté dans la génération du plan**
+   (`buildTrainingHistorySummary`/`formatTrainingHistoryForPrompt`, training-history-types.ts) —
+   `zoneTimePct` aurait affiché "Z7 100%" et `highIntensityCount` aurait compté CHAQUE sortie comme
+   "zone Seuil (Z4) ou au-dessus", quel que soit l'athlète ou la vraie intensité réelle de ses
+   sorties. C'est très probablement le chemin qui a produit le symptôme observé par l'utilisateur.
+
+**Deux bugs de la même famille, trouvés en auditant tous les consommateurs d'`icu_intensity`** —
+`INTENSITY_LOW_IF_MAX`/`INTENSITY_MODERATE_IF_MAX` (`pro-ride-analysis.ts`, 0.8/1.0) et
+`EFTP_QUALIFYING_RIDE_IF_MIN` (0.85) comparaient eux aussi directement une fraction à `icu_intensity`
+(déjà en %) : `classifyIntensityDistribution` (distribution d'intensité 7j/28j, "polarisée/
+pyramidale/seuil-lourde/équilibrée") classait donc TOUJOURS n'importe quelle sortie réelle en
+"haute" (puisque 10-150 > 1.0 systématiquement) ; `EFTP_QUALIFYING_RIDE_IF_MIN` (le filtre "sortie
+assez exigeante pour être un vrai test" du correctif eFTP précédent, voir CLAUDE.md) laissait
+TOUJOURS passer n'importe quelle sortie (même une récup facile à IF 20%) — ce garde-fou était en
+réalité muet depuis sa construction, jamais vérifié en conditions réelles. Rescalés en %
+(80/100/85). Deux sites d'affichage touchés par le même malentendu : `ride-analysis-flow.ts`
+("Intensité (IF) : ${a.intensity.toFixed(2)}") et `ride-debrief-types.ts` (le debrief Stella post-
+sortie) affichaient/envoyaient au modèle un "IF" brut (ex. "86.05") au lieu de "0.86" — corrigés en
+divisant par 100 au point de formatage. `ride-analysis-dialog.tsx`'s KPI "IF" (affiché à l'athlète)
+avait le même défaut, même correctif. `fueling-types.ts`'s `estimateMET()` et `use-governor.ts`'s
+`LOW_INTENSITY_THRESHOLD = 75` étaient, eux, déjà corrects (déjà sur l'échelle %) — vérifiés plutôt
+que supposés avant de toucher quoi que ce soit.
+
+**Fix** — `completedRideZone()` n'applique plus `* 100` ; les trois constantes IF de
+`pro-ride-analysis.ts` passent de 0.8/1.0/0.85 à 80/100/85 (le message qui cite
+`EFTP_QUALIFYING_RIDE_IF_MIN` divise par 100 pour garder un affichage "IF 0.85" conventionnel) ; les
+deux sites de formatage "IF" (`ride-analysis-flow.ts`/`ride-debrief-types.ts`) et le KPI du dialogue
+divisent désormais par 100. Tous les fixtures de test qui simulaient `icu_intensity` comme une
+fraction (`plan-calendar-types.test.ts`, `daily-workout-types.test.ts`,
+`training-history-types.test.ts`, `pro-ride-analysis.test.ts`, `ride-analysis-fixtures.test.ts`,
+`ride-debrief-types.test.ts`) rescalés en % — notamment le test qui "passait" en masquant le bug.
+
+**Test avec une sortie connue (sub-request 4)** — `plan-calendar-types.test.ts` gagne un test de
+régression explicite nommé pour le bug ("Three Sisters") : une sortie d'endurance réaliste
+(`icu_intensity: 65`, IF 0.65) doit rester classée Z2 "Endurance", une sortie tempo (`icu_intensity:
+82`) Z3 "Tempo", et même un IF de jour de course (105) ne dépasse jamais Z5 — jamais Z6/Z7 pour une
+intensité plausible. Les vrais chiffres de la sortie "Three Sisters" elle-même n'ont pas pu être
+obtenus depuis ce sandbox (voir Étape 1) — ce test modélise exactement la classe de données réelles
+qui déclenchait le bug, à confirmer par l'utilisateur contre la vraie sortie une fois déployé.
+
+**Garde-fou déterministe AVANT tout appel IA (sub-request 5)** — `detectCorruptedZoneDistribution()`
+(nouveau, `ride-analysis-types.ts`, pur/testé) : si plus de 50% du temps en zone (seconds-based,
+`computePowerZoneDistribution`) tombe en Z6+Z7 combinées ALORS QUE le RPE déclaré est < 6, l'input
+est signalé "corrompu" — une telle combinaison n'est pas physiologiquement plausible (un athlète qui
+passerait réellement la majorité d'une sortie en sprint/effort quasi-maximal ne la déclarerait jamais
+RPE<6, cohérent avec la discipline RPE déjà établie dans ce fichier : bas = facile, jamais un
+ressenti négatif). Même discipline "une règle de prompt seule n'est jamais une garantie" déjà actée
+des dizaines de fois dans ce fichier (`applyPreRaceIntensityGuard`/`flagFtpTestWeek`/
+`stripWeekdayMentions`...) — ce garde-fou tourne sur la distribution SECONDE-PAR-SECONDE
+(`computePowerZoneDistribution`, jamais affectée par le bug `icu_intensity` ci-dessus puisqu'elle
+dérive directement du flux watts réel + FTP), un filet de sécurité orthogonal qui couvrirait aussi
+une FUTURE corruption de données (FTP mal réglée, flux dans la mauvaise unité...), pas seulement CE
+bug précis déjà corrigé par ailleurs. `null`/jamais signalé si la distribution ou le RPE manquent —
+jamais une supposition sans les deux signaux réellement en main. Câblé AVANT l'appel
+`rideAnalysis()` aux DEUX points qui déclenchent une analyse : `use-ride-analysis.ts` (chemin
+client manuel, toast destructif + analyse annulée) et `/api/intervals/webhook/route.ts` (chemin
+automatique, `console.error` + événement ignoré plutôt qu'une analyse persistée sur des données déjà
+incohérentes).
+
+**Vocabulaire de zone fermé pour l'IA (sub-request 6)** — nouvelle règle dans le system prompt de
+`rideAnalysis` (`ride-analysis-flow.ts`) : quand le modèle nomme une zone de puissance, il doit
+utiliser EXCLUSIVEMENT les 7 libellés canoniques (Z1 Récupération, Z2 Endurance, Z3 Tempo, Z4 Seuil,
+Z5 VO2max, Z6 Anaérobie, Z7 Neuromusculaire — les mêmes que `POWER_ZONES`/`ride-analysis-types.ts`,
+jamais une deuxième liste inventée), jamais un autre nom/une autre numérotation, et jamais déduire
+lui-même un numéro de zone depuis un %FTP — toujours reprendre le numéro/libellé déjà donné dans
+"RÉPARTITION PAR ZONES..."/les intervalles du prompt. Scope volontairement limité à `rideAnalysis` :
+c'est le seul flow dont la sortie contient du texte libre où le modèle pourrait nommer une zone
+("narrative"/"coachDetail") — `trainingPlanGeneration`/`planWeekSessions` ne reçoivent/ne produisent
+jamais de libellé de zone en texte libre (`formatTrainingHistoryForPrompt` cite déjà "Z2 65%"
+mécaniquement, jamais une classification laissée au modèle).
+
+Tests (`plan-calendar-types.test.ts`, 1 nouveau regroupant 3 assertions ; `ride-analysis-types.test.ts`,
+6 nouveaux pour `detectCorruptedZoneDistribution`) — 1225/1225 au total, tsc/eslint/build clean.
+**Invérifiable contre la vraie sortie "Three Sisters"** depuis ce sandbox (pas d'accès réseau à
+Intervals.icu, aucune clé API dans cet environnement) — le root cause et le fix sont garantis par
+construction (logique pure testée + confirmation externe du format réel du champ `icu_intensity` via
+`WebSearch`), mais à confirmer par l'utilisateur sur cette sortie précise une fois déployé : la
+classification devrait désormais retomber en Z2-Z3 pour une sortie d'endurance, plus jamais Z7 sans
+un vrai effort extrême derrière.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

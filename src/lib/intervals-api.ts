@@ -92,6 +92,15 @@ export interface IntervalsActivity {
   icu_weighted_avg_watts?: number | null;
   average_watts?: number | null;
   weighted_average_watts?: number | null;
+  // Intensity Factor (NP/FTP) — ⚠️ déjà un %FTP sur une échelle ~0-150,
+  // PAS une fraction 0-1 (bug réel trouvé et corrigé une fois dans ce
+  // projet, voir completedRideZone/plan-calendar-types.ts et CLAUDE.md) :
+  // confirmé via des exemples réels indexés du forum Intervals.icu
+  // ("icu_intensity": 86.04798, un autre exemple à 65.5914 — deux chiffres
+  // chacun, incompatibles avec une fraction qui plafonnerait vers 1.1-1.5).
+  // Tout consommateur qui compare ce champ à un seuil IF conventionnel
+  // (0.8, 1.0, 0.85...) doit comparer en %  (80, 100, 85...), jamais à la
+  // fraction brute.
   icu_intensity?: number | null;
   icu_training_load?: number | null;
   icu_ftp?: number | null;

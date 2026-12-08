@@ -306,8 +306,15 @@ export interface IntensityDistributionSummary {
 // domain/cycling/metrics/zones.ts, Zone1 <80%, Zone2 80-100%, Zone3 100%+)
 // — pas une deuxième échelle inventée, juste appliquée à l'IF moyen de la
 // sortie plutôt qu'à son flux watts seconde par seconde.
-const INTENSITY_LOW_IF_MAX = 0.8
-const INTENSITY_MODERATE_IF_MAX = 1.0
+//
+// ⚠️ Échelle corrigée (bug réel, voir completedRideZone, plan-calendar-
+// types.ts, pour le diagnostic complet) : `icu_intensity` (la source de
+// `r.intensity`/`p.intensity` ci-dessous) est déjà un %FTP sur une échelle
+// ~0-150, PAS une fraction 0-1 — ces deux bornes sont donc exprimées en %
+// (80/100), comme `icu_intensity` lui-même, jamais en fraction comparée
+// directement à un champ qui ne l'est pas.
+const INTENSITY_LOW_IF_MAX = 80
+const INTENSITY_MODERATE_IF_MAX = 100
 
 /**
  * Classe la distribution de charge d'une fenêtre de sorties en polarisée
@@ -450,16 +457,23 @@ const EFTP_TREND_MIN_POINTS = 3
 // IF (intensity factor, NP/FTP) minimum de la sortie ENTIÈRE pour que son
 // icu_pm_ftp compte dans la moyenne — convention produit (pas sourcée),
 // choisie dans la même fourchette que les bornes IF déjà en place juste
-// au-dessus (INTENSITY_LOW_IF_MAX/INTENSITY_MODERATE_IF_MAX, 0.8/1.0) sans
+// au-dessus (INTENSITY_LOW_IF_MAX/INTENSITY_MODERATE_IF_MAX, 80/100) sans
 // les réutiliser directement : celles-ci classent la répartition d'une
 // SEMAINE de charge (un but différent), celle-ci décide si UNE sortie a été
 // assez exigeante de bout en bout pour que son meilleur effort soit un
-// vrai test de seuil plutôt qu'un sprint isolé. Un IF ≥ 0.85 sur toute la
-// sortie signifie qu'un effort proche du seuil a dominé une bonne partie de
-// la sortie (test FTP dédié, course, sortie/intervalles exigeants) —
-// distinct d'une sortie très majoritairement facile avec une seule relance
-// brève qui gonflerait l'estimation sans la rendre représentative.
-const EFTP_QUALIFYING_RIDE_IF_MIN = 0.85
+// vrai test de seuil plutôt qu'un sprint isolé. Un IF ≥ 85 (%FTP — voir
+// l'avertissement d'échelle ci-dessus, même piège que completedRideZone)
+// sur toute la sortie signifie qu'un effort proche du seuil a dominé une
+// bonne partie de la sortie (test FTP dédié, course, sortie/intervalles
+// exigeants) — distinct d'une sortie très majoritairement facile avec une
+// seule relance brève qui gonflerait l'estimation sans la rendre
+// représentative. ⚠️ Avant correctif, ce seuil était exprimé en fraction
+// (0.85) et comparé directement à `icu_intensity` (déjà en %, ~10-150) :
+// pratiquement TOUTE sortie passait ce filtre (même une sortie facile à IF
+// 20%), ce qui rendait le garde-fou "eFTP qualifiant" muet depuis sa
+// construction — jamais vérifié en conditions réelles, corrigé avec le
+// reste de ce bug d'échelle.
+const EFTP_QUALIFYING_RIDE_IF_MIN = 85
 
 /**
  * Détecte les anomalies de données qu'un coach humain remarquerait avant de
@@ -525,7 +539,7 @@ export function detectDataQualityFlags(input: DataQualityInput): DataQualityFlag
       if (Math.abs(deltaPct) > EFTP_DIVERGENCE_PCT_THRESHOLD) {
         flags.push({
           code: 'eftp-divergence',
-          message: `Moyenne de l'eFTP du modèle de puissance Intervals.icu sur les ${qualifying.length} dernières sorties assez exigeantes pour être comparables à un test de seuil (IF ≥ ${EFTP_QUALIFYING_RIDE_IF_MIN}, ${Math.round(avgEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — un retest FTP pourrait être pertinent.`,
+          message: `Moyenne de l'eFTP du modèle de puissance Intervals.icu sur les ${qualifying.length} dernières sorties assez exigeantes pour être comparables à un test de seuil (IF ≥ ${(EFTP_QUALIFYING_RIDE_IF_MIN / 100).toFixed(2)}, ${Math.round(avgEFtp)}W) diverge de ${Math.round(deltaPct)}% de la FTP réglée (${Math.round(input.setFtp)}W) — un retest FTP pourrait être pertinent.`,
         })
       }
     }

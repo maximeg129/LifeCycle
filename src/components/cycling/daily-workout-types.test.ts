@@ -80,8 +80,12 @@ describe('summarizeRecentSessions', () => {
     // haute intensité" — icu_intensity (NP/FTP) is the signal that should
     // catch this, even when trainingLoad alone wouldn't say much about how
     // hard the session actually was.
+    // ⚠️ icu_intensity is Intervals.icu's raw field — already a %FTP on a
+    // ~0-150 scale (confirmed via real API samples), not a 0-1 fraction —
+    // 102 here means IF 1.02. See CLAUDE.md for the completedRideZone bug
+    // this fixture would otherwise mask.
     const raceDay: ActivityLike[] = [
-      { start_date_local: '2026-08-27T09:00:00', type: 'Race', moving_time: 5400, icu_training_load: 80, icu_intensity: 1.02 },
+      { start_date_local: '2026-08-27T09:00:00', type: 'Race', moving_time: 5400, icu_training_load: 80, icu_intensity: 102 },
     ]
     const result = summarizeRecentSessions(raceDay, '2026-08-28', 7)
     expect(result[0].intensityZone).toEqual({ zone: 4, label: 'Seuil' })
@@ -102,8 +106,9 @@ describe('summarizeRecentSessions', () => {
   })
 
   it('classifies an easy endurance session as low zone even with a high trainingLoad number (a long ride can rack up load without being intense)', () => {
+    // icu_intensity 60 means IF 0.60 (already %FTP-scale, see above).
     const longEasyRide: ActivityLike[] = [
-      { start_date_local: '2026-08-27T09:00:00', type: 'Ride', moving_time: 4 * 3600, icu_training_load: 150, icu_intensity: 0.6 },
+      { start_date_local: '2026-08-27T09:00:00', type: 'Ride', moving_time: 4 * 3600, icu_training_load: 150, icu_intensity: 60 },
     ]
     expect(summarizeRecentSessions(longEasyRide, '2026-08-28', 7)[0].intensityZone).toEqual({ zone: 2, label: 'Endurance' })
   })

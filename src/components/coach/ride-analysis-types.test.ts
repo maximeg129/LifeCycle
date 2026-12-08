@@ -7,7 +7,9 @@ import {
   computeSplitAnalysis,
   summarizeDurabilityForDisplay,
   defaultHeadline,
+  detectCorruptedZoneDistribution,
   type DurabilityRideEntry,
+  type PowerZoneBucket,
 } from './ride-analysis-types'
 
 describe('average', () => {
@@ -167,5 +169,52 @@ describe('defaultHeadline', () => {
   it('falls back to a generic label when summary is empty or blank', () => {
     expect(defaultHeadline('')).toBe('Analyse de la sortie')
     expect(defaultHeadline('   ')).toBe('Analyse de la sortie')
+  })
+})
+
+describe('detectCorruptedZoneDistribution', () => {
+  // Retour utilisateur : "add a sanity check before calling the AI: if more
+  // than 50% of time is in Z6-Z7 while average RPE is below 6, reject the
+  // input as corrupted." Mirrors the exact "Three Sisters" failure mode:
+  // a mis-mapped zone computation (e.g. the completedRideZone bug, voir
+  // CLAUDE.md) can push nearly all of a ride into Z6/Z7 even though the
+  // athlete rated it an easy/moderate effort.
+  function zones(secondsByZone: Partial<Record<number, number>>): PowerZoneBucket[] {
+    return [1, 2, 3, 4, 5, 6, 7].map((zone) => ({ zone, label: `Z${zone}`, minPct: 0, maxPct: null, seconds: secondsByZone[zone] ?? 0 }))
+  }
+
+  it('flags a corrupted distribution: mostly Z6/Z7 with a low declared RPE', () => {
+    const result = detectCorruptedZoneDistribution(zones({ 2: 1000, 6: 4000, 7: 2000 }), 4)
+    expect(result.corrupted).toBe(true)
+    expect(result.reason).toContain('Z6-Z7')
+    expect(result.reason).toContain('4/10')
+  })
+
+  it('does not flag a genuinely hard effort (RPE high enough to match)', () => {
+    const result = detectCorruptedZoneDistribution(zones({ 2: 1000, 6: 4000, 7: 2000 }), 9)
+    expect(result.corrupted).toBe(false)
+    expect(result.reason).toBeNull()
+  })
+
+  it('does not flag a real endurance ride mostly in Z2/Z3 even with a low RPE', () => {
+    const result = detectCorruptedZoneDistribution(zones({ 2: 5000, 3: 3000, 6: 500 }), 3)
+    expect(result.corrupted).toBe(false)
+  })
+
+  it('never guesses without a known RPE, even on an all-Z7 distribution', () => {
+    const result = detectCorruptedZoneDistribution(zones({ 7: 6000 }), null)
+    expect(result.corrupted).toBe(false)
+    expect(result.reason).toBeNull()
+  })
+
+  it('returns false for a null/empty distribution or an all-zero one', () => {
+    expect(detectCorruptedZoneDistribution(null, 3).corrupted).toBe(false)
+    expect(detectCorruptedZoneDistribution([], 3).corrupted).toBe(false)
+    expect(detectCorruptedZoneDistribution(zones({}), 3).corrupted).toBe(false)
+  })
+
+  it('does not flag exactly at the 50% boundary (strictly greater-than required)', () => {
+    const result = detectCorruptedZoneDistribution(zones({ 2: 50, 7: 50 }), 3)
+    expect(result.corrupted).toBe(false)
   })
 })

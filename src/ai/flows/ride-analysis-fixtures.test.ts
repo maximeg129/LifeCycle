@@ -42,7 +42,7 @@ describe('Fixture 1 — structured interval session with a plan', () => {
       maxHeartrate: 178,
       avgCadence: 92,
       trainingLoad: 88,
-      intensity: 0.98,
+      intensity: 98, // icu_intensity — déjà %FTP (NP/FTP × 100), pas une fraction, voir CLAUDE.md
       rpe: 7,
       feel: 0.5,
     },
@@ -123,7 +123,7 @@ describe('Fixture 2 — unstructured endurance ride', () => {
       avgHeartrate: 128,
       elevationGainM: 850,
       trainingLoad: 95,
-      intensity: 0.69,
+      intensity: 69, // icu_intensity — déjà %FTP, pas une fraction
       rpe: 4,
       feel: 0.5,
     },
@@ -189,7 +189,7 @@ describe('Fixture 3 — a race', () => {
       maxHeartrate: 184,
       elevationGainM: 620,
       trainingLoad: 118,
-      intensity: 1.07,
+      intensity: 107, // icu_intensity — déjà %FTP, pas une fraction
       rpe: 9,
       feel: 0.8,
     },
@@ -252,7 +252,7 @@ describe('Fixture 4 — indoor ERG session', () => {
       variabilityIndex: 1.02,
       avgHeartrate: 149,
       trainingLoad: 72,
-      intensity: 0.79,
+      intensity: 79, // icu_intensity — déjà %FTP, pas une fraction
       rpe: 6,
       feel: 0,
     },
@@ -377,7 +377,7 @@ describe('Fixture 6 — a ride where the athlete note mentions pain/illness', ()
       normalizedWatts: 145,
       avgHeartrate: 142,
       trainingLoad: 35,
-      intensity: 0.58,
+      intensity: 58, // icu_intensity — déjà %FTP, pas une fraction
       rpe: 6,
       feel: -0.5,
     },
