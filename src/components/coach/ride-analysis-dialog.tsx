@@ -165,7 +165,11 @@ function useRideAnalysisView({ activityId, ride, date, rideLabel }: { activityId
         { label: 'Durée', value: formatDuration(ride.moving_time) },
         { label: 'Distance', value: formatDistance(ride.distance) },
         { label: 'NP', value: KPI_NUMBER_FORMAT(ride.icu_weighted_avg_watts ?? ride.weighted_average_watts), unit: 'W' },
-        { label: 'IF', value: KPI_NUMBER_FORMAT(ride.icu_intensity, 2) },
+        // ⚠️ Bug réel corrigé : ride.icu_intensity est déjà un %FTP (~0-150,
+        // confirmé via des exemples réels indexés du forum Intervals.icu),
+        // PAS une fraction 0-1 — diviser par 100 pour l'afficher comme un IF
+        // conventionnel ("0.86"), jamais la valeur brute ("86").
+        { label: 'IF', value: ride.icu_intensity != null ? KPI_NUMBER_FORMAT(ride.icu_intensity / 100, 2) : '—' },
         { label: 'TSS', value: KPI_NUMBER_FORMAT(ride.icu_training_load) },
         { label: 'FC moy', value: KPI_NUMBER_FORMAT(ride.average_heartrate), unit: 'bpm' },
       ]

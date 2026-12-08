@@ -19,7 +19,10 @@ describe('buildDebriefSummaryForPrompt', () => {
   })
 
   it('includes distance/watts/IF/load only when provided', () => {
-    const text = buildDebriefSummaryForPrompt({ durationMinutes: 90, distanceKm: 45.2, avgWatts: 210, intensity: 0.78, trainingLoad: 85 })
+    // intensity is the raw icu_intensity field — already a ~0-150 %FTP scale
+    // (confirmed via real Intervals.icu samples), not a 0-1 fraction; 78
+    // here means IF 0.78, formatted as such below.
+    const text = buildDebriefSummaryForPrompt({ durationMinutes: 90, distanceKm: 45.2, avgWatts: 210, intensity: 78, trainingLoad: 85 })
     expect(text).toContain('Durée : 90 min · 45.2 km')
     expect(text).toContain('Puissance moyenne : 210W (IF 0.78)')
     expect(text).toContain('Charge (TSS) : 85')

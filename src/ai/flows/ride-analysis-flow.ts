@@ -94,7 +94,15 @@ const RideAnalysisInputSchema = z.object({
     avgCadence: z.number().optional(),
     elevationGainM: z.number().optional(),
     trainingLoad: z.number().optional(),
-    intensity: z.number().optional().describe('Intervals.icu intensity factor (NP/FTP)'),
+    // ⚠️ Bug réel corrigé : c'est le champ brut icu_intensity d'Intervals.icu,
+    // déjà sur une échelle ~0-150 %FTP (confirmé via des exemples réels
+    // indexés du forum Intervals.icu, "icu_intensity": 86.04798/65.5914) —
+    // PAS une fraction 0-1 comme le laissait croire l'ancienne description
+    // ("intensity factor") et comme le formatage du prompt le supposait
+    // (voir plus bas, `.toFixed(2)` sans division). Diviser par 100 au
+    // moment d'écrire "IF" dans le texte envoyé au modèle (voir plus bas) —
+    // ne jamais utiliser cette valeur brute telle quelle comme un IF.
+    intensity: z.number().optional().describe('Intervals.icu icu_intensity field, raw (~0-150 %FTP scale, NOT a 0-1 fraction) — divide by 100 for a conventional IF'),
     rpe: z.number().optional().describe('1-10, athlete-entered on Intervals.icu'),
     feel: z.number().optional().describe('-1..1, converted from the athlete-entered 1-5 Feel rating'),
   }),
@@ -528,7 +536,7 @@ export async function rideAnalysis(input: RideAnalysisInput): Promise<FlowResult
       a.elevationGainM != null ? `Dénivelé : ${a.elevationGainM} m` : '',
       a.avgWatts != null ? `Puissance moyenne : ${a.avgWatts} W${a.normalizedWatts != null ? ` (normalisée : ${a.normalizedWatts} W)` : ''}` : '',
       a.variabilityIndex != null ? `Indice de variabilité : ${a.variabilityIndex.toFixed(2)}` : '',
-      a.intensity != null ? `Intensité (IF) : ${a.intensity.toFixed(2)}` : '',
+      a.intensity != null ? `Intensité (IF) : ${(a.intensity / 100).toFixed(2)}` : '',
       a.trainingLoad != null ? `Charge d'entraînement : ${a.trainingLoad}` : '',
       a.avgHeartrate != null ? `FC moyenne : ${a.avgHeartrate} bpm${a.maxHeartrate != null ? ` (max ${a.maxHeartrate})` : ''}` : '',
       a.avgCadence != null ? `Cadence moyenne : ${Math.round(a.avgCadence)} rpm` : '',
@@ -663,6 +671,7 @@ Si une séance prévue et/ou un respect des intervalles (vs script prévu, OU in
 Si un score de compliance au plan est fourni, rappelle que c'est une CONVENTION produit (pondération durée/charge/intervalles), jamais une mesure validée scientifiquement — à citer comme repère, jamais comme un verdict absolu.
 Si des signaux de qualité de donnée sont fournis (pic de puissance implausible, coupure FC, FTP figée, divergence eFTP...), traite-les comme des constats sur la DONNÉE elle-même dans "dataQualityAndSettings" — jamais une affirmation physiologique construite sur une donnée probablement fausse.
 Ne décris JAMAIS une répartition du temps par zone de puissance/FC (ex. "tu passes beaucoup de temps en zone 7") sans citer les minutes/pourcentages RÉELS fournis dans "RÉPARTITION PAR ZONES..."/"RÉPARTITION 3 ZONES..." ci-dessous — si cette section est absente, dis explicitement que la répartition par zone n'est pas disponible pour cette sortie plutôt que de l'inférer d'un autre signal (intervalles, W′ balance, intensité globale...).
+Quand tu nommes une zone de puissance (modèle 7 zones Coggan), utilise EXCLUSIVEMENT ces 7 libellés, exactement tels qu'écrits, jamais un autre nom, une autre numérotation, ou une traduction différente : Z1 Récupération, Z2 Endurance, Z3 Tempo, Z4 Seuil, Z5 VO2max, Z6 Anaérobie, Z7 Neuromusculaire. Ne déduis/n'invente JAMAIS un numéro de zone à partir d'un %FTP toi-même — reprends uniquement le numéro et le libellé déjà donnés dans "RÉPARTITION PAR ZONES..."/les intervalles ci-dessous.
 
 Réponds UNIQUEMENT avec un objet JSON (pas de balises markdown, pas d'autre texte) de cette forme exacte
 (plus les champs de contrat obligatoires décrits plus haut — "verdict"/"summary"/"recommendation"/"reasons"/"uncertainty") :

@@ -45,7 +45,7 @@ import { fitCriticalPower, computeWPrimeBalance, summarizeWPrimeMatches } from '
 import { buildCoachContext } from '@/components/cycling/coach-context'
 import { rideAnalysis, type RideAnalysisOutput, type RideAnalysisInput } from '@/ai/flows/ride-analysis-flow'
 import { bestAverageWatts, bestRpe, feelToScore, type IntervalsActivityStream, type IntervalsActivityWithLaps, type IntervalsCalendarEvent } from '@/lib/intervals-api'
-import { computeNormalizedPower, computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis, average, defaultHeadline, type PowerZoneBucket, type HrZoneBucket, type DurabilityRideEntry } from './ride-analysis-types'
+import { computeNormalizedPower, computePowerZoneDistribution, computeHrZoneDistribution, computeSplitAnalysis, average, defaultHeadline, detectCorruptedZoneDistribution, type PowerZoneBucket, type HrZoneBucket, type DurabilityRideEntry } from './ride-analysis-types'
 import { computeDurabilityProfile, DURABILITY_TEST_DURATIONS_SECONDS } from '@/domain/cycling/metrics/durability'
 import { computeDecoupling, type DecouplingResult } from '@/domain/cycling/metrics/decoupling'
 import { computePowerZoneDistribution3, type ThreeZoneBucket } from '@/domain/cycling/metrics/zones'
@@ -579,6 +579,23 @@ export function useRideAnalysis(activityId: string | null) {
         enduranceIndex,
         criticalPower: criticalPowerModel ? { cpWatts: criticalPowerModel.cpWatts, wPrimeKJ: criticalPowerModel.wPrimeJoules / 1000 } : null,
       })
+
+      // Garde-fou déterministe AVANT tout appel IA (voir ride-analysis-
+      // types.ts pour le raisonnement complet) : une distribution
+      // majoritairement Z6/Z7 combinée à un RPE bas n'est pas plausible —
+      // probable bug de mapping de zone (comme le double-scaling
+      // icu_intensity corrigé dans completedRideZone, voir CLAUDE.md)
+      // plutôt qu'une vraie sortie extrême. Refuse l'appel plutôt que de
+      // laisser le coach IA hériter de données déjà corrompues.
+      const zoneSanity = detectCorruptedZoneDistribution(powerZones, bestRpe(activity))
+      if (zoneSanity.corrupted) {
+        toast({
+          variant: 'destructive',
+          title: 'Données de zone incohérentes',
+          description: `${zoneSanity.reason} Analyse annulée — vérifiez votre FTP réglée et réessayez.`,
+        })
+        return false
+      }
 
       const result = await rideAnalysis({
         activity: {

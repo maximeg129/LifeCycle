@@ -107,6 +107,59 @@ export function computePowerZoneDistribution(watts: number[] | undefined, ftp: n
   return bucketSeconds(watts, POWER_ZONES, ftp)
 }
 
+// ── Garde-fou déterministe : distribution de zones vs RPE implausible ───
+//
+// Retour utilisateur : "add a sanity check before calling the AI: if more
+// than 50% of time is in Z6-Z7 while average RPE is below 6, reject the
+// input as corrupted." Même discipline que tous les autres garde-fous
+// déterministes de ce projet (stripWeekdayMentions/flagFtpTestWeek/
+// applyPreRaceIntensityGuard...) : une règle de prompt seule n'est jamais
+// une garantie — ceci tourne AVANT tout appel IA et peut refuser le calcul
+// plutôt que de laisser le modèle hériter de données déjà corrompues (un
+// bug de mapping de zone comme celui corrigé dans completedRideZone, une
+// FTP mal réglée, un flux watts dans la mauvaise unité...). >50% du temps
+// en Z6/Z7 (Anaérobie/Neuromusculaire — les deux zones les plus dures du
+// modèle Coggan) combiné à un RPE déclaré bas (<6, un effort perçu comme
+// modéré ou facile — voir la discipline RPE déjà établie ailleurs dans ce
+// projet : BAS = facile, jamais un ressenti négatif) n'est physiologiquement
+// pas plausible pour une vraie sortie — un athlète qui passerait réellement
+// la majorité d'une sortie en sprint/effort quasi-maximal ne la déclarerait
+// jamais RPE<6. `null` (jamais une supposition) si la distribution ou le
+// RPE sont absents — ce garde-fou ne se prononce QUE quand les deux
+// signaux sont réellement en main.
+const CORRUPTED_HARD_ZONE_PCT_THRESHOLD = 50
+const CORRUPTED_HARD_ZONE_RPE_MAX = 6
+
+export interface ZoneDataSanityCheck {
+  corrupted: boolean
+  /** Explication actionnable — toujours non-null quand `corrupted` est vrai, toujours null sinon. */
+  reason: string | null
+}
+
+/**
+ * Vérifie la cohérence RPE/zone AVANT un appel IA — voir le commentaire
+ * ci-dessus pour le raisonnement complet. Jamais appelé sur une
+ * distribution partielle/vide : `zones` doit être le résultat complet de
+ * `computePowerZoneDistribution` (ou `null` si le flux watts manquait).
+ */
+export function detectCorruptedZoneDistribution(
+  zones: PowerZoneBucket[] | null,
+  avgRpe: number | null | undefined
+): ZoneDataSanityCheck {
+  if (!zones || zones.length === 0 || avgRpe == null) return { corrupted: false, reason: null }
+  const totalSeconds = zones.reduce((sum, z) => sum + z.seconds, 0)
+  if (totalSeconds === 0) return { corrupted: false, reason: null }
+  const hardSeconds = zones.filter((z) => z.zone >= 6).reduce((sum, z) => sum + z.seconds, 0)
+  const hardPct = (hardSeconds / totalSeconds) * 100
+  if (hardPct > CORRUPTED_HARD_ZONE_PCT_THRESHOLD && avgRpe < CORRUPTED_HARD_ZONE_RPE_MAX) {
+    return {
+      corrupted: true,
+      reason: `${Math.round(hardPct)}% du temps classé en zones Anaérobie/Neuromusculaire (Z6-Z7) alors que le RPE déclaré n'est que ${avgRpe}/10 — combinaison implausible pour une vraie sortie, probable erreur de calcul de zone (FTP, source de puissance) plutôt qu'un effort réel.`,
+    }
+  }
+  return { corrupted: false, reason: null }
+}
+
 /** Time-in-zone distribution (seconds/zone), 5-zone model relative to max HR (this ride's own max_heartrate — see use-ride-analysis.ts for why no separate physiological max is needed). Null without a heartrate stream or a known max HR. */
 export function computeHrZoneDistribution(heartrate: number[] | undefined, maxHr: number | null | undefined): HrZoneBucket[] | null {
   if (!heartrate || heartrate.length === 0 || !maxHr || maxHr <= 0) return null

@@ -18,7 +18,14 @@ export interface RideDebriefSummaryInput {
   distanceKm?: number | null
   avgWatts?: number | null
   trainingLoad?: number | null
-  /** icu_intensity (IF-like, Intervals.icu), 0-1. */
+  /**
+   * icu_intensity brut (Intervals.icu) — ⚠️ bug réel corrigé : c'est déjà un
+   * %FTP sur une échelle ~0-150 (confirmé via des exemples réels indexés du
+   * forum Intervals.icu), PAS une fraction 0-1 comme le commentaire
+   * l'affirmait avant correctif. `buildDebriefSummaryForPrompt()` divise
+   * désormais par 100 avant de le formater en "IF x.xx" — ne jamais
+   * l'utiliser tel quel comme un IF.
+   */
   intensity?: number | null
   /** RPE 1-10 déjà connu pour cette sortie (bestRpe()) — s'il est absent, Stella doit le redemander plutôt que d'en supposer un. */
   existingRpe?: number | null
@@ -47,7 +54,7 @@ export function buildDebriefSummaryForPrompt(input: RideDebriefSummaryInput): st
   lines.push(`Durée : ${input.durationMinutes} min${distancePart ? ` · ${distancePart}` : ''}`)
 
   if (input.avgWatts != null) {
-    lines.push(`Puissance moyenne : ${Math.round(input.avgWatts)}W${input.intensity != null ? ` (IF ${input.intensity.toFixed(2)})` : ''}`)
+    lines.push(`Puissance moyenne : ${Math.round(input.avgWatts)}W${input.intensity != null ? ` (IF ${(input.intensity / 100).toFixed(2)})` : ''}`)
   }
   if (input.trainingLoad != null) {
     lines.push(`Charge (TSS) : ${Math.round(input.trainingLoad)}`)
