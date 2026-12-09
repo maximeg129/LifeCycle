@@ -18,6 +18,7 @@ import { errorEmitter } from '@/firebase/error-emitter'
 import { FirestorePermissionError } from '@/firebase/errors'
 import { useTheme } from '@/hooks/use-theme'
 import { ProfileCard } from '@/components/settings/profile-card'
+import { PowerZonesCard } from '@/components/settings/power-zones-card'
 import { LanguageCard } from '@/components/settings/language-card'
 import { DataExportCard } from '@/components/settings/data-export-card'
 import { NotificationPrefsCard } from '@/components/settings/notification-prefs-card'
@@ -95,6 +96,14 @@ export default function SettingsPage() {
       <main className="px-4 pt-20 pb-4 md:p-8 max-w-3xl mx-auto space-y-6">
         {/* ── Profil ───────────────────────────────────────────────── */}
         <ProfileCard />
+
+        {/* ── Zones de puissance ───────────────────────────────────────
+            Retour utilisateur : "add under the user profile the power
+            zones so this is done to ensure we are talking of same zone
+            as per what is in intervals" — voir power-zones-card.tsx pour
+            le détail (calculées depuis la FTP, mêmes bornes %FTP Coggan
+            que le reste de l'app). */}
+        <PowerZonesCard />
 
         {/* ── Langue ───────────────────────────────────────────────── */}
         <LanguageCard />

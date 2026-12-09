@@ -6900,6 +6900,47 @@ construction (logique pure testée + confirmation externe du format réel du cha
 classification devrait désormais retomber en Z2-Z3 pour une sortie d'endurance, plus jamais Z7 sans
 un vrai effort extrême derrière.
 
+## Réglages : zones de puissance affichées sous le profil, pour comparer à Intervals.icu
+
+Retour utilisateur, suite directe du correctif `icu_intensity` ci-dessus : "add under the user
+profile the power zones so this is done to ensure we are talking of same zone as per what is in
+intervals." L'app classe déjà chaque sortie/séance dans le modèle 7 zones Coggan (`POWER_ZONES`/
+`POWER_ZONES_7`, voir "Indicateurs Cyclisme" plus haut), mais l'athlète n'avait nulle part où voir
+ces bornes en watts pour les comparer visuellement à ce qu'Intervals.icu affiche sur sa propre page
+de zones.
+
+**`powerZoneWattRanges(ftp)`** (`src/domain/cycling/metrics/zones.ts`, pur/testé) — convertit les
+bornes %FTP déjà existantes de `POWER_ZONES_7` en watts réels pour une FTP donnée (`Math.round`,
+jamais un watt fractionnaire affiché) ; `[]` sans FTP connue/positive, jamais une plage calculée
+depuis un FTP de 0 ou négatif. Même table que `completedRideZone()`/`computePowerZoneDistribution7()`
+— aucune deuxième échelle inventée pour cet affichage.
+
+**⚠️ Décision consciente : ne PAS appeler `IntervalsService.getPowerZones()`** (`/power-zones`,
+déjà présent dans `intervals-api.ts` mais jamais câblé nulle part — code mort, jamais exercé ni
+confirmé contre une vraie réponse depuis ce sandbox network-blocked, contrairement à la discipline
+"jamais deviné" déjà établie pour chaque autre champ Intervals.icu documenté dans ce fichier). Les
+bornes sont calculées ici depuis la FTP réelle de l'athlète (`athlete.ftp`, déjà lue/fiable partout
+ailleurs dans l'app) avec le même modèle %FTP Coggan que le reste de l'app, plutôt que de dépendre
+d'un endpoint jamais vérifié qui pourrait échouer silencieusement en prod. Intervals.icu utilise ce
+même modèle standard par défaut — la seule divergence possible est un athlète ayant personnalisé ses
+zones manuellement là-bas, explicitement signalée dans la carte plutôt que cachée.
+
+**`PowerZonesCard`** (`src/components/settings/power-zones-card.tsx`) — nouvelle carte `.lc-card`,
+placée juste sous `ProfileCard` sur `/settings` ("sous le profil utilisateur", comme demandé). Trois
+états honnêtes : Intervals.icu non connecté → renvoie vers la carte de connexion ci-dessus ; connecté
+mais sans FTP réglée → message explicite plutôt qu'un tableau vide ; sinon, les 7 zones (pastille
+colorée `bg-z1`..`bg-z7` — les mêmes tokens CSS que le reste du design system, voir "Pièce 8" plus
+haut — libellé, %FTP, plage en watts `font-data`) + un rappel textuel de la FTP utilisée et un lien
+vers `/methodology` et vers `intervals.icu/settings` pour la comparaison directe. Classes `bg-zN`
+posées en toutes lettres via une map (`ZONE_BG_CLASS`), jamais interpolées (`bg-z${n}`) — le scanner
+Tailwind ne détecte qu'un nom de classe écrit littéralement dans le source.
+
+Tests (`zones.test.ts`, 3 nouveaux pour `powerZoneWattRanges` — conversion %FTP→watts dont la zone 7
+sans plafond, arrondi au watt près, liste vide sans FTP connue/positive) — 1228/1228 au total,
+tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico` documentée partout
+ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel, en particulier la
+comparaison effective avec sa propre page de zones Intervals.icu.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
