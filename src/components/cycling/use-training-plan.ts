@@ -8,7 +8,7 @@
 // history without ambiguity about which plan is "the" plan.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { collection, doc, getDocs, query, setDoc, updateDoc, where, serverTimestamp } from 'firebase/firestore'
+import { collection, doc, query, updateDoc, where } from 'firebase/firestore'
 import { format, subDays } from 'date-fns'
 import { useUser, useFirestore, useCollection, useDoc, useMemoFirebase } from '@/firebase'
 import { useToast } from '@/hooks/use-toast'
@@ -17,29 +17,15 @@ import { FirestorePermissionError } from '@/firebase/errors'
 import { useAthlete } from '@/hooks/use-intervals'
 import { useCoachMemory } from './use-coach-memory'
 import { useTrainingPreferences } from './use-training-preferences'
-import { buildCoachContext } from './coach-context'
 import { useGovernor } from './use-governor'
 import { useKJBudget } from './use-kj-budget'
 import { usePowerCurve } from './use-power-curve'
 import { fitEnduranceCurve, type PowerRecord } from '@/domain/cycling/metrics/endurance'
 import { fitCriticalPower } from '@/domain/cycling/metrics/criticalPower'
-import { trainingPlanGeneration } from '@/ai/flows/training-plan-generation-flow'
 import type { PlanWeekSession } from '@/ai/flows/plan-week-sessions-flow'
 import { adjustSessionLocation } from '@/ai/flows/adjust-session-location-flow'
 import { adjustRollingWindow } from '@/ai/flows/rolling-window-adjustment-flow'
 import {
-  clampWeeklyMinutes,
-  clampPlanWeeks,
-  defaultPlanName,
-  weeksUntilEvent,
-  buildPlanWeekSkeleton,
-  mergePlanWeeks,
-  flagFtpTestWeek,
-  checkGoalTapering,
-  enforceGoalWeekPhase,
-  stripDateTokensFromPlanText,
-  buildGoalSnapshots,
-  defaultWeekRationale,
   currentPlanWeek,
   planSessionExternalId,
   clampDateToWeek,
@@ -61,18 +47,17 @@ import {
 } from './training-plan-types'
 import type { StrengthExercise } from '@/ai/flows/strength-exercise-schema'
 import { buildWorkoutEventPayload, summarizeRecentSessions } from './daily-workout-types'
-import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
-import { notifyPlanReady } from './notify-plan-ready'
+import { resolvedGoalKind, goalAnchorDate } from './coach-memory-types'
 import type { CoachReason } from '@/ai/coach/outputContract'
 import { useActivities } from '@/hooks/use-intervals'
 import { describeActionDispatchError } from '@/lib/utils'
 import { useStrengthLogs } from './use-strength-logs'
 import { useGenerateWeekSessions } from './use-generate-week-sessions'
 import { useRecalibratePlan, type PlanRecalibrationEntry } from './use-recalibrate-plan'
+import { useCreateTrainingPlan } from './use-create-training-plan'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
 import { useWeatherPreferences } from './use-weather-preferences'
 import { fetchWeatherForecastDays } from '@/ai/weather'
-import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt, currentWeekTrainingSummary, formatCurrentWeekForPrompt } from './training-history-types'
 import { buildRecoveryContext } from './recovery-context'
 
 interface IntervalsCredentialsDoc {
@@ -228,7 +213,6 @@ export function useTrainingPlan() {
   const { data: creds } = useDoc<IntervalsCredentialsDoc>(credsRef)
   const canSendToIntervals = !!creds?.intervalsAthleteId && !!creds?.intervalsApiKey
 
-  const [isGenerating, setIsGenerating] = useState(false)
   const [sendingSessionKey, setSendingSessionKey] = useState<string | null>(null)
   // Bascule intérieur/extérieur avec régénération réelle — chantier
   // Frive/Join. Même patron clé "weekNumber-sessionIndex" que
@@ -238,211 +222,16 @@ export function useTrainingPlan() {
 
   /**
    * Génère un plan de SAISON autour de TOUS les objectifs sélectionnés —
-   * chantier "Gestion du plan — objectifs multi-saison", Phase C. `goals`
-   * remplace l'ancien paramètre `goal` singulier : au moins un objectif
-   * DATÉ (course/cyclosportive/camp) est requis pour piloter la durée du
-   * plan (`weekCount`, calculé jusqu'au plus LOINTAIN d'entre eux, clampé
-   * à ~6 mois — voir clampPlanWeeks) ; les objectifs de qualité (sans
-   * date) peuvent être inclus en plus, pour teinter le focus en continu,
-   * sans jamais influencer la durée. `plan-tab.tsx` (le formulaire "Nouveau
-   * plan") passe désormais TOUS les objectifs datés sélectionnés par
-   * l'athlète + TOUJOURS tous ses objectifs de qualité (ceux-ci n'ont pas
-   * de case à cocher — ils s'appliquent par construction, voir son propre
-   * commentaire).
+   * extrait dans use-create-training-plan.ts pour être réutilisable par
+   * use-coach-chat.ts aussi (voir son commentaire de fichier pour le
+   * pourquoi — même besoin que generateWeekSessions/recalibrateNow
+   * ci-dessous). Voir ce fichier pour le détail complet du raisonnement
+   * (objectifs multi-saison, historique 90j, garde-fous déterministes...).
    */
-  const generate = useCallback(async (
-    goals: (CoachGoal & { id: string })[],
-    rawWeeklyMinutes: number,
-    strength?: { include: boolean; weeklyMinutes?: number }
-  ): Promise<boolean> => {
-    if (!user || !db) return false
-    const today = format(new Date(), 'yyyy-MM-dd')
-    const weeklyAvailableMinutes = clampWeeklyMinutes(rawWeeklyMinutes)
+  const { generate, isGenerating } = useCreateTrainingPlan({
+    user, db, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, lifestyle, recentHistoryActivities,
+  })
 
-    const datedGoals = sortGoalsForDisplay(goals.filter((g) => goalAnchorDate(g) != null))
-    if (datedGoals.length === 0) return false // le formulaire exige déjà au moins un objectif daté sélectionné
-    const primaryGoal = datedGoals[0] // le plus proche — pilote l'affichage existant "Jj avant l'objectif" (un seul objectif, voir computePlanProgress)
-    const latestDate = datedGoals.reduce((max, g) => {
-      const d = goalAnchorDate(g) as string
-      return d > max ? d : max
-    }, goalAnchorDate(primaryGoal) as string)
-    const weekCount = clampPlanWeeks(weeksUntilEvent(today, latestDate))
-
-    setIsGenerating(true)
-    try {
-      const coachContext = buildCoachContext({
-        today,
-        injuries: memory.injuries,
-        lifestyle: memory.lifestyle,
-        goals: memory.goals,
-        rememberedFacts: memory.rememberedFacts,
-        kjBudget: { realized: budget.realized, target: budget.target, baseline: budget.baseline, trend: budget.trend, exceedsThresholdKJPerKg: budget.exceedsThresholdKJPerKg },
-        governorStatus: governor.status,
-        trainingLoad: governor.trainingLoad,
-        enduranceIndex,
-        criticalPower: criticalPowerModel ? { cpWatts: criticalPowerModel.cpWatts, wPrimeKJ: criticalPowerModel.wPrimeJoules / 1000 } : null,
-      })
-
-      const result = await trainingPlanGeneration({
-        today,
-        goals: goals.map((g) => {
-          const input: Parameters<typeof trainingPlanGeneration>[0]['goals'][number] = {
-            kind: resolvedGoalKind(g),
-            eventName: g.eventName,
-            targetOutcome: g.targetOutcome,
-            priority: g.priority,
-          }
-          if (g.eventDate != null) input.eventDate = g.eventDate
-          if (g.endDate != null) input.endDate = g.endDate
-          if (g.distanceKm != null) input.distanceKm = g.distanceKm
-          if (g.elevationM != null) input.elevationM = g.elevationM
-          if (g.qualityFocus != null) input.qualityFocus = g.qualityFocus
-          if (g.researchSummary != null) input.researchSummary = g.researchSummary
-          return input
-        }),
-        weekCount,
-        weeklyAvailableMinutes,
-        includeStrengthTraining: strength?.include,
-        strengthWeeklyMinutes: strength?.weeklyMinutes,
-        training: athlete.isConfigured && athlete.data ? {
-          ctl: athlete.data.ctl,
-          atl: athlete.data.atl,
-          tsb: athlete.data.tsb,
-          ftp: athlete.data.ftp,
-          weightKg: athlete.data.weight,
-        } : undefined,
-        coachContext,
-        // Retour utilisateur : "analyse coach détaillée des 3 derniers mois
-        // d'activités... performance, intervalles, quantité." Déjà en main
-        // (recentHistoryActivities, 90j, zéro fetch supplémentaire) —
-        // absent (undefined) si aucune activité réelle sur la fenêtre,
-        // jamais un résumé vide forcé dans le prompt.
-        recentTrainingHistory: recentHistoryActivities.data.length > 0
-          ? formatTrainingHistoryForPrompt(buildTrainingHistorySummary(recentHistoryActivities.data, athlete.data?.ftp, today, 90))
-          : undefined,
-        // Retour utilisateur : "y compris celles de la semaine en cours" —
-        // isole explicitement "qu'ai-je fait depuis lundi" (déjà couvert en
-        // théorie par recentTrainingHistory, mais noyé dans 90 jours).
-        currentWeekTrainingHistory: recentHistoryActivities.data.length > 0
-          ? formatCurrentWeekForPrompt(currentWeekTrainingSummary(recentHistoryActivities.data, athlete.data?.ftp, today))
-          : undefined,
-        // Retour utilisateur : "l'agent devrait aller chercher tous les
-        // points de données de santé des dernières semaines" — même bloc
-        // (sommeil/HRV+tendance/FC repos+tendance/readiness/notes
-        // manuelles) déjà construit pour l'ajustement quotidien ci-dessous
-        // (voir buildRecoveryContext, recovery-context.ts), jamais un
-        // deuxième calcul.
-        recovery: buildRecoveryContext(lifestyle.latest, governor.signals.hrvTrend, governor.signals.restingHR, lifestyle.readiness),
-      })
-      if (!result.ok) {
-        toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: result.error })
-        return false
-      }
-      const output = result.data
-      // Bug réel : le modèle omet parfois ce champ pourtant top-level/requis
-      // en sortie, même après le retry-once de generateJson — voir le
-      // commentaire sur le schéma (training-plan-generation-flow.ts) et
-      // defaultPlanName (training-plan-types.ts) pour le détail complet.
-      const planName = output.planName || defaultPlanName(primaryGoal.eventName)
-
-      const skeleton = buildPlanWeekSkeleton(today, weekCount)
-      // Phase 0 (revue UX/engine, §1.1) : une règle de prompt seule
-      // (NO_DATES_IN_PLAN_NARRATIVE_GUIDANCE) n'est jamais une garantie —
-      // filet de sécurité déterministe EN PLUS, voir stripDateTokensFromPlanText.
-      const sanitizedWeeks = mergePlanWeeks(skeleton, output.weeks).map((w) => ({
-        ...w,
-        focus: stripDateTokensFromPlanText(w.focus) ?? w.focus,
-        notes: stripDateTokensFromPlanText(w.notes),
-      }))
-      // Revue externe §1.8 : garantie déterministe d'un test FTP recommandé
-      // — voir flagFtpTestWeek pour le raisonnement complet (jamais confiée
-      // au modèle, qui n'a pas de champ structuré pour le décider).
-      const weeks = flagFtpTestWeek(sanitizedWeeks)
-      // Phase C : garde-fou déterministe EN PLUS de la règle de prompt
-      // "affûte avant CHAQUE objectif daté" — voir checkGoalTapering pour
-      // le raisonnement complet (même discipline que flagFtpTestWeek).
-      const taperWarnings = checkGoalTapering(
-        weeks,
-        datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
-      )
-      // Retour utilisateur, verbatim : "tu dois avoir le pic le 14 mars" —
-      // reversal conscient de la décision prise pour checkGoalTapering
-      // (avertir plutôt que corriger, "un second auteur qui contredit le
-      // premier") : le langage impératif de cette nouvelle demande justifie
-      // une correction déterministe de la phase elle-même plutôt qu'un
-      // simple avertissement, voir enforceGoalWeekPhase pour le détail
-      // complet. Appliqué APRÈS checkGoalTapering (qui lit encore les
-      // phases d'origine pour ses avertissements existants sur les autres
-      // garde-fous S05/plan), mais sur le MÊME tableau `weeks` final.
-      const forcedWeeksRaw = enforceGoalWeekPhase(
-        weeks,
-        datedGoals.map((g) => ({ eventName: g.eventName, anchorDate: goalAnchorDate(g) as string }))
-      )
-      // Retour utilisateur : "le plan devrait donner un overview... des
-      // semaines planifiées avec les whys" — le prompt demande déjà au
-      // modèle de toujours remplir "notes" (voir training-plan-generation-
-      // flow.ts), mais une instruction de prompt seule n'est jamais une
-      // garantie (même discipline que defaultPlanName/flagFtpTestWeek) :
-      // repli déterministe pour toute semaine qui en manquerait encore.
-      const forcedWeeks = forcedWeeksRaw.map((w) => (w.notes ? w : { ...w, notes: defaultWeekRationale(w.phase, w.targetWeeklyMinutes) }))
-
-      // Archive whatever was previously active — one active plan at a time.
-      const existing = await getDocs(query(collection(db, `users/${user.uid}/trainingPlans`), where('status', '==', 'active')))
-      await Promise.all(existing.docs.map((d) => updateDoc(d.ref, { status: 'archived' }).catch(() => {})))
-
-      const ref = doc(collection(db, `users/${user.uid}/trainingPlans`))
-      const data: TrainingPlanDoc & { createdAt: unknown } = {
-        userId: user.uid,
-        name: planName,
-        status: 'active',
-        startDate: forcedWeeks[0]?.startDate ?? today,
-        endDate: forcedWeeks[forcedWeeks.length - 1]?.endDate ?? latestDate,
-        // Objectif PRINCIPAL (le plus proche) — voir le commentaire sur
-        // TrainingPlanDoc.goals plus haut pour pourquoi ces 3 champs
-        // restent single-goal.
-        eventName: primaryGoal.eventName,
-        eventDate: goalAnchorDate(primaryGoal) as string,
-        targetOutcome: primaryGoal.targetOutcome,
-        goals: buildGoalSnapshots(goals),
-        weeklyAvailableMinutes,
-        weeks: forcedWeeks,
-        warnings: [...output.warnings.map((w) => stripDateTokensFromPlanText(w) ?? w), ...taperWarnings],
-        summary: stripDateTokensFromPlanText(output.summary) ?? output.summary,
-        reasons: output.reasons,
-        verdict: output.verdict,
-        recommendation: output.recommendation,
-        // Capturé une seule fois, ici, à la création — jamais retouché par
-        // une recalibration (voir runRecalibration plus bas), pour garder
-        // une vraie trace du plan d'origine.
-        originalWeeks: weeks,
-        createdAt: serverTimestamp(),
-      }
-      try {
-        await setDoc(ref, data)
-      } catch {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'create', requestResourceData: data }))
-        return false
-      }
-
-      toast({ title: 'Plan généré', description: `${planName} — ${weekCount} semaines` })
-      // Phase D — "l'utilisateur demande une nouvelle génération du plan...
-      // et envoie (pour l'instant un email) lorsque le nouveau plan est
-      // disponible." Best-effort, jamais attendu — voir notify-plan-ready.ts.
-      void notifyPlanReady(
-        user,
-        'Votre plan LifeCycle est prêt',
-        `${planName} a été généré — ${weekCount} semaines, du ${today} au ${weeks[weeks.length - 1]?.endDate ?? latestDate}.\n\n` +
-          `Prochain objectif : ${primaryGoal.eventName} le ${goalAnchorDate(primaryGoal)}.\n\n` +
-          `Ouvrez LifeCycle Pro pour consulter le détail du plan.`
-      )
-      return true
-    } catch (e) {
-      toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: describeActionDispatchError(e) })
-      return false
-    } finally {
-      setIsGenerating(false)
-    }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, governor.signals.hrvTrend, governor.signals.restingHR, enduranceIndex, criticalPowerModel, athlete.isConfigured, athlete.data, recentHistoryActivities.data, lifestyle.latest, lifestyle.readiness, toast])
 
   // Recalibration automatique — extrait dans use-recalibrate-plan.ts pour
   // être réutilisable par use-coach-chat.ts aussi (voir son commentaire de
