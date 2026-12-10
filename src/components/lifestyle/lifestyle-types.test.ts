@@ -349,6 +349,35 @@ describe('mergeDailyWellness', () => {
     const merged = mergeDailyWellness(manual, { hrv: 60 })
     expect(merged).toMatchObject({ isIll: true, muscleSoreness: 6, alcoholUnits: 2 })
   })
+
+  // WHOOP direct read (third tier) — user feedback: Intervals.icu's own
+  // relay of WHOOP data was too slow ("récupérer les health data
+  // automatiquement... c'est derrière le refresh d'intervals ce qui est
+  // inefficace"). Priority: manual > WHOOP direct > Intervals.icu.
+  it('prefers a direct WHOOP reading over Intervals.icu when both are present', () => {
+    const merged = mergeDailyWellness(undefined, { hrv: 50, restingHR: 55 }, { hrv: 62, restingHR: 48 })
+    expect(merged).toMatchObject({ hrv: 62, restingHR: 48 })
+  })
+
+  it('still lets a manual entry win over a direct WHOOP reading', () => {
+    const manual: HealthMetricLike = { date: ts(100), hrv: 70 }
+    const merged = mergeDailyWellness(manual, undefined, { hrv: 62 })
+    expect(merged?.hrv).toBe(70)
+  })
+
+  it('falls back to Intervals.icu when WHOOP has no value for a field, even with a WHOOP reading present', () => {
+    const merged = mergeDailyWellness(undefined, { hrv: 50, mood: 6 }, { restingHR: 48 })
+    expect(merged).toMatchObject({ hrv: 50, restingHR: 48, mood: 6 })
+  })
+
+  it("reads WHOOP's sleep score directly (already 0-100), never through the Intervals.icu 1-4 band fallback", () => {
+    const merged = mergeDailyWellness(undefined, undefined, { sleepSecs: 27000, sleepScore: 91 })
+    expect(merged).toMatchObject({ sleepHours: 7.5, sleepQuality: 91 })
+  })
+
+  it('is defined from a WHOOP reading alone, with no Intervals.icu wellness for that day', () => {
+    expect(mergeDailyWellness(undefined, undefined, { hrv: 62 })).toMatchObject({ hrv: 62 })
+  })
 })
 
 describe('buildMergedDailySeries', () => {
@@ -369,6 +398,20 @@ describe('buildMergedDailySeries', () => {
   it('still dates an empty day from its dayId, even with no data from either source', () => {
     const series = buildMergedDailySeries([], new Map(), ['2026-03-08'])
     expect(series).toEqual([{ date: { seconds: dayIdToSeconds('2026-03-08') }, dayId: '2026-03-08' }])
+  })
+
+  it('matches a WHOOP reading to its own dayId, preferred over Intervals.icu wellness for that same day', () => {
+    const wellnessByDay = new Map([['2026-03-09', { hrv: 50 }]])
+    const whoopByDay = new Map([['2026-03-09', { hrv: 62 }]])
+    const series = buildMergedDailySeries([], wellnessByDay, ['2026-03-08', '2026-03-09'], whoopByDay)
+    expect(series[1]).toMatchObject({ dayId: '2026-03-09', hrv: 62 })
+  })
+
+  it('leaves days without a WHOOP entry untouched when whoopByDay is provided but sparse', () => {
+    const wellnessByDay = new Map([['2026-03-08', { hrv: 55 }]])
+    const whoopByDay = new Map([['2026-03-09', { hrv: 62 }]])
+    const series = buildMergedDailySeries([], wellnessByDay, ['2026-03-08', '2026-03-09'], whoopByDay)
+    expect(series[0]).toMatchObject({ dayId: '2026-03-08', hrv: 55 })
   })
 })
 

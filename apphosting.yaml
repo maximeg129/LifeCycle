@@ -67,6 +67,26 @@ env:
   #   secret: resend-api-key
   #   availability:
   #     - RUNTIME
+  # Connexion WHOOP (lecture directe HRV/FC repos/sommeil, voir CLAUDE.md) —
+  # client_id/client_secret d'une application développeur enregistrée par
+  # l'athlète sur son propre compte WHOOP (developer.whoop.com — nécessite
+  # un abonnement WHOOP actif). Ni l'un ni l'autre n'est nécessaire au BUILD
+  # (même posture que STRAVA_CLIENT_*/INTERVALS_OAUTH_CLIENT_* ci-dessus) :
+  # lus uniquement au runtime, dans src/app/api/whoop/{authorize,callback,
+  # refresh}/route.ts. ⚠️ Commentées tant que les secrets Secret Manager
+  # correspondants n'existent pas (même piège déjà documenté pour
+  # INTERVALS_OAUTH_*/RESEND_API_KEY ci-dessus — le déploiement échoue
+  # sinon) : décommenter une fois `firebase apphosting:secrets:set
+  # whoop-client-id`/`whoop-client-secret` fait et l'accès accordé à ce
+  # backend.
+  # - variable: WHOOP_CLIENT_ID
+  #   secret: whoop-client-id
+  #   availability:
+  #     - RUNTIME
+  # - variable: WHOOP_CLIENT_SECRET
+  #   secret: whoop-client-secret
+  #   availability:
+  #     - RUNTIME
   # Notifications push (chantier "repenser planification/séances/feedback",
   # voir CLAUDE.md) — la clé PUBLIQUE "Web Push certificate" générée dans
   # Firebase Console → Project Settings → Cloud Messaging → Web

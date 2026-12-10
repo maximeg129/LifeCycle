@@ -6941,6 +6941,125 @@ tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico
 ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel, en particulier la
 comparaison effective avec sa propre page de zones Intervals.icu.
 
+## Connexion WHOOP — lecture directe HRV/FC repos/sommeil (Phase 1 : OAuth + polling)
+
+Retour utilisateur, en réponse à une proposition de "brief matinal" (`AskUserQuestion`) : "Je pense
+que d'abord nous devons mettre en place l'api whoop ou autre pour récupérer les health data
+automatiquement aujourd'hui c'est derrière le refresh d'intervals ce qui est inefficace." Diagnostic
+confirmé en relisant `use-intervals.tsx` : `fetchReads()` (qui inclut le fetch wellness
+Intervals.icu) ne tourne qu'UNE FOIS par session (`hasAutoSyncedRef`) ou au clic manuel
+"Synchroniser" — et même alors, ne reflète que ce qu'Intervals.icu a lui-même déjà relayé de WHOOP,
+sur SON propre calendrier de sync, hors du contrôle de cette app. Double latence : WHOOP→
+Intervals.icu (1), Intervals.icu→cette app (2). Portée de ce chantier, tranchée par
+`AskUserQuestion` avant tout code : **Phase 1 — OAuth + lecture directe seulement**, jamais de
+webhook temps réel ici (Phase 2, chantier séparé, même discipline "crawl-walk-run" déjà suivie pour
+les notifications push B1/B2/B3, voir plus haut) — confirmé par l'utilisateur lui-même ("Est-il bien
+de commencer par la première et ensuite travailler ultérieurement sur le deuxième chantier ?").
+
+**⚠️ Accès réseau direct à `developer.whoop.com`/`api.prod.whoop.com` bloqué depuis ce sandbox**
+(confirmé via `curl` — `connect_rejected, HTTP 403`, même limite déjà documentée partout ailleurs
+dans ce fichier pour intervals.icu/join.cc/frive.io). Chaque endpoint/champ ci-dessous est donc
+**triangulé via `WebSearch`** (plusieurs sources indépendantes qui se recoupent — tutoriels
+officiels WHOOP, changelog officiel, schémas tiers, serveurs MCP tiers) plutôt que lu depuis la doc
+officielle ou deviné — même discipline que Ten-Haaf/R15/`feelToScore`/`icu_intensity` ailleurs dans
+ce fichier. **À reconfirmer contre le vrai OpenAPI spec WHOOP une fois l'app développeur approuvée et
+un vrai jeton en main** — rien de tout ceci n'a pu être exercé en conditions réelles depuis ce
+sandbox.
+
+**Prérequis externe incontournable** (comme pour Strava/Intervals-OAuth) : l'athlète doit créer une
+application développeur sur son propre compte WHOOP (developer.whoop.com — nécessite un abonnement
+WHOOP actif), renseigner l'URL de callback réelle (`.../api/whoop/callback`), puis fournir
+`client_id`/`client_secret` via `WHOOP_CLIENT_ID`/`WHOOP_CLIENT_SECRET` (`apphosting.yaml`, secrets
+Secret Manager à créer — actuellement commentés, même piège déjà documenté pour
+`INTERVALS_OAUTH_*`/`RESEND_API_KEY` : le déploiement échoue tant que les secrets Secret Manager
+n'existent pas).
+
+**`src/lib/whoop-api.ts`** — OAuth "Authorization Code" mirroir exact de Strava/Intervals-OAuth
+(`exchangeWhoopCode`/`refreshWhoopToken`, endpoint `https://api.prod.whoop.com/oauth/oauth2/token`
+pour les deux, form-encoded) + `revokeWhoopAccess` (`DELETE .../developer/v2/user/access`, opération
+nommée `revokeUserOauthAccess` dans le changelog officiel). **Contrairement à Intervals-OAuth** (qui
+n'a jamais eu de refresh_token documenté et ne sert qu'à un mapping d'identité) — WHOOP EST utilisé
+pour de vrais appels de lecture au quotidien, donc un vrai mécanisme de rafraîchissement est
+nécessaire : scope `offline` demandé à l'autorisation (sans lui, pas de refresh_token — confirmé via
+plusieurs tutoriels officiels WHOOP) et redemandé à chaque rafraîchissement pour obtenir un nouveau
+refresh_token en retour.
+
+- **`fetchLatestWhoopRecovery()`** (`GET /v2/recovery?limit=5`, scope `read:recovery`) /
+  **`fetchLatestWhoopSleep()`** (`GET /v2/activity/sleep?limit=5`, scope `read:sleep`) — lisent le
+  premier enregistrement `score_state === 'SCORED'` de la première page (les collections paginées de
+  WHOOP sont déjà triées du plus récent au plus ancien) ; `PENDING_SCORE`/`UNSCORABLE` jamais traités
+  comme une vraie valeur.
+- **`parseWhoopRecovery()`** — extrait UNIQUEMENT `score.hrv_rmssd_milli`/`score.resting_heart_rate`
+  (arrondis). **`score.recovery_score` (le score composite propriétaire de WHOOP) n'est JAMAIS
+  extrait** — décision de principe, pas un oubli : `readiness-composition-explicit-weighting`
+  (`evidence/rules.ts`), déjà invoquée pour la suppression de `resolveReadiness()` (voir
+  "Indicateurs Cyclisme — audit propriétaire" plus haut), interdit à un score de capteur en boîte
+  noire de remplacer `computeReadiness()`. `{}` (jamais une valeur inventée) si l'enregistrement est
+  encore en calibration (`user_calibrating`) ou absent.
+- **`parseWhoopSleep()`** — `score.sleep_performance_percentage` (déjà un vrai 0-100, pas de bande
+  1-4 à convertir contrairement à Intervals.icu) ; la durée de sommeil (`sleepSecs`) n'est dérivée que
+  si `stage_summary.total_in_bed_time_milli` ET `total_awake_time_milli` sont TOUS LES DEUX présents
+  (temps réellement endormi, pas le temps au lit) — la structure exacte de `stage_summary` n'ayant pas
+  pu être recoupée avec certitude depuis ce sandbox (voir le commentaire du fichier), ce calcul reste
+  volontairement minimal plutôt que de lire des champs non confirmés.
+
+**`src/app/api/whoop/{authorize,callback,refresh,wellness,deauthorize}/route.ts`** — mirroir exact
+du quintet Strava (`resolvePublicOrigin()` pour le `redirect_uri`, jetons rapatriés côté client via
+un FRAGMENT d'URL après le callback, jamais la query string — même raisonnement déjà détaillé pour
+Strava/Intervals-OAuth). `/api/whoop/wellness` (nouveau, sans équivalent Strava/Intervals-OAuth) est
+le proxy de lecture : les deux appels (récupération + sommeil) sont indépendants via
+`Promise.allSettled` — un échec de l'un n'empêche jamais l'autre (une sortie récente peut avoir une
+récupération déjà scorée mais un sommeil pas encore traité), seule la double erreur remonte comme un
+vrai 502.
+
+**`use-whoop.ts`** — `useWhoop()` (mirroir exact de `use-strava.ts` : doc `settings/whoop`,
+`getValidAccessToken()` avec marge de 120s, `disconnect()` best-effort) + **`useWhoopWellness()`**
+(nouveau, sans équivalent Strava) — lecture une fois par session (`hasFetchedRef`, même discipline
+que `hasAutoSyncedRef` dans `use-intervals.tsx` : la raison d'être de ce chantier est de sortir d'une
+triple latence, pas d'ajouter un polling permanent de plus). `null` tant que non connecté — tout
+consommateur dégrade alors exactement comme avant ce chantier.
+
+**Priorité à trois niveaux, jamais deux sources qui pourraient diverger silencieusement** —
+`mergeDailyWellness()`/`buildMergedDailySeries()` (`lifestyle-types.ts`) gagnent un 3ᵉ paramètre
+optionnel `whoop?` : **manuel > WHOOP direct > Intervals.icu auto-sync**. WHOOP gagne sur
+Intervals.icu dès qu'une valeur réelle existe (plus fraîche, sans attendre le relais) mais ne gagne
+jamais sur une correction manuelle — même hiérarchie déjà en place pour Intervals.icu, un niveau de
+plus. Paramètre optionnel, donc rétrocompatible : `use-governor.ts` (deuxième appelant de
+`buildMergedDailySeries`) continue de fonctionner à l'identique, pas encore étendu à WHOOP dans cette
+pièce (voir "Portée" plus bas). **`use-lifestyle-data.ts`** cable `useWhoopWellness()` scopé au SEUL
+jour le plus récent de la fenêtre (`newestDayId`, "aujourd'hui" par défaut) — l'API WHOOP n'offre de
+toute façon qu'un "dernier enregistrement scoré", pas un enregistrement par date arbitraire
+demandée, donc un ré-historique complet n'aurait pas de sens ; `whoop.isLoading` est délibérément
+EXCLU de l'`isLoading` global du hook — bloquer l'affichage sur le fetch WHOOP réintroduirait
+exactement la latence que ce chantier corrige.
+
+**`WhoopCard`** (`src/components/settings/whoop-card.tsx`, Réglages, juste après `IntervalsOAuthCard`)
+— même patron visuel/mécanique que `StravaCard`/`IntervalsOAuthCard`, avec un rappel explicite dans
+sa propre copie : "le readiness de cette app reste toujours calculé par sa propre formule
+transparente" — jamais le score Recovery de WHOOP.
+
+**Portée volontairement limitée à cette pièce, consciemment différée** :
+- **`use-governor.ts`** (le gouverneur de charge interne, qui lit aussi HRV/FC repos via
+  `buildMergedDailySeries`) n'est PAS encore branché sur le 3ᵉ paramètre `whoop` — élargir la portée
+  à un deuxième appelant dans la même pièce aurait doublé le risque sans preuve réelle que ça
+  fonctionne (invérifiable dans ce sandbox, voir plus bas) ; à étendre dans une pièce de suivi une
+  fois ce premier branchement confirmé en conditions réelles.
+- **Phase 2 (webhook temps réel)** — `recovery.updated`/`sleep.updated` (triangulés via WebSearch :
+  seuls événements "updated", pas de "create" ; pour un événement recovery, l'id du payload est celui
+  du SLEEP associé, pas de la récupération elle-même — piège de migration déjà signalé par une source
+  tierce) — mirroir du webhook Intervals.icu (chantier B2), Admin SDK, secret de webhook. Chantier
+  séparé, pas construit ici.
+- **Multi-sport/cycle menstruel/VO2max/brief matinal** — autres points du backlog C, explicitement
+  reportés après cette pièce, pas construits ici.
+
+Tests (`whoop-api.test.ts`, nouveau, 8 tests pour `parseWhoopRecovery`/`parseWhoopSleep` — dont un
+qui vérifie explicitement que `recovery_score` n'est JAMAIS extrait ; `lifestyle-types.test.ts`, 7
+nouveaux pour la priorité à 3 niveaux de `mergeDailyWellness`/`buildMergedDailySeries`) — 1243/1243
+au total, tsc/eslint/build clean. **Invérifiable en conditions réelles depuis ce sandbox** (pas de
+compte développeur WHOOP approuvé, accès réseau direct bloqué) — tous les endpoints/noms de champs
+sont triangulés (voir l'avertissement en tête de section), à confirmer par l'utilisateur au premier
+essai réel après création de l'application développeur WHOOP et configuration des secrets.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
