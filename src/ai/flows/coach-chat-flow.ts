@@ -79,6 +79,18 @@ const CoachChatInputSchema = z.object({
     readiness: z.number().optional().describe('0-100'),
   }).optional().describe('Last night\'s sleep/HRV/readiness, auto-synced from Intervals.icu (or manually logged).'),
   weeklyAvailabilityMinutes: z.array(z.number()).length(7).optional().describe('Minutes disponibles Lundi→Dimanche (settings/trainingPreferences) — absent ou tout à zéro si jamais configuré, create_training_plan échoue alors tant que ce n\'est pas réglé via set_weekly_availability.'),
+  /**
+   * Chantier "Stella — revue des activités récentes" (voir CLAUDE.md) —
+   * déjà composé par l'appelant (formatRecentActivitiesDigest,
+   * coach-chat-types.ts) depuis les activités Intervals.icu déjà chargées,
+   * jamais une donnée brute à reformater ici. Comble le trou entre le
+   * debrief automatique (une sortie précise, juste après elle) et le
+   * contexte agrégé habituel (CTL/ATL/TSB/gouverneur) : pour une question
+   * du type "comment j'ai été ces derniers jours ?", Stella a ici de vrais
+   * titres/zones/RPE/ressentis à citer plutôt que seulement des signaux
+   * agrégés.
+   */
+  recentActivitiesDigest: z.string().optional().describe("Fenêtre des ~14 derniers jours d'activités vélo réelles (titre/durée/zone/RPE/ressenti), la plus récente en premier — pour répondre aux questions de revue générale ('comment j'ai été ces derniers jours ?'), pas seulement au debrief d'une sortie précise."),
   availableGoals: z.array(z.object({
     id: z.string(),
     eventName: z.string(),
@@ -330,6 +342,9 @@ export async function coachChat(input: CoachChatInput): Promise<FlowResult<Coach
     const rd = parsedInput.rideDebrief;
     contextLines.push(`SORTIE À DEBRIEFER [id: ${rd.activityId}] (${rd.date}${rd.activityName ? ` — ${rd.activityName}` : ''}) :\n${rd.summaryForPrompt}`);
   }
+  if (parsedInput.recentActivitiesDigest) {
+    contextLines.push(`ACTIVITÉS RÉCENTES (vélo, ~14 derniers jours, la plus récente en premier) :\n${parsedInput.recentActivitiesDigest}`);
+  }
 
   const coachContextBlock = parsedInput.coachContext ? `${parsedInput.coachContext}\n\n` : '';
   const liveContextBlock = contextLines.length > 0 ? `${contextLines.join('\n')}\n\n` : '';
@@ -409,6 +424,19 @@ Debrief post-sortie (uniquement quand une "SORTIE À DEBRIEFER" figure dans le c
   "Recalibrer maintenant") — n'appelle recalibrate_plan/set_weekly_availability de ta propre
   initiative à l'issue de ce debrief ; utilise-les seulement si l'athlète te le demande explicitement
   dans la conversation, exactement comme pour toute autre demande de ce type.
+
+Revue des activités récentes (quand "ACTIVITÉS RÉCENTES" figure dans le contexte ci-dessus) :
+- Si l'athlète demande un bilan général ("comment j'ai été ces derniers jours ?", "est-ce que je m'entraîne
+  trop ?", "donne-moi ton avis sur mes dernières sorties"), appuie-toi sur CETTE liste (titres/zones/RPE/
+  ressentis réels) croisée avec la récupération (sommeil/HRV/readiness) et le gouverneur de charge interne
+  déjà dans le contexte — jamais une impression générique. Cite les vraies sorties (date, zone, RPE) plutôt
+  que de rester abstraite, et relie-les explicitement à la tendance de récupération quand c'est pertinent
+  (ex: "deux sorties Z4 en 3 jours avec un HRV qui recule, ça vaut la peine de lever le pied").
+- N'invente JAMAIS une zone/un RPE/un ressenti qui ne figure pas dans cette liste — une activité sans RPE/
+  ressenti connu reste silencieuse sur ce point plutôt que deviné.
+- Distincte du debrief post-sortie ci-dessus : celui-ci porte sur UNE sortie précise juste après elle,
+  déclenché automatiquement ; une question de revue générale porte sur PLUSIEURS sorties, à la demande de
+  l'athlète, à tout moment.
 
 Limites importantes :
 - Tu peux discuter d'une séance, donner un avis, expliquer un choix — mais tu ne génères PAS toi-même le

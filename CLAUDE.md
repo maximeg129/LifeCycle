@@ -7023,6 +7023,52 @@ lui, invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_AP
 par l'utilisateur à la prochaine conversation Stella qui demande explicitement la création d'un plan
 ou la régénération de la semaine en cours.
 
+## Stella — revue des activités récentes à la demande (complète le debrief post-sortie)
+
+Retour utilisateur, après la livraison du chantier "Stella plan" ci-dessus : "Will Stella be able to
+feedback on the last activities and gives coach advise based on health point and user activities."
+Diagnostic avant code : le debrief automatique post-sortie (voir "Debrief Stella post-sortie" plus
+haut) couvre déjà le réactif, UNE sortie à la fois juste après elle ; le contexte coach de Stella
+(`buildCoachContext`) porte déjà CTL/ATL/TSB/gouverneur/budget kJ. Mais pour une question de revue
+générale ("comment j'ai été ces derniers jours ?", "est-ce que je m'entraîne trop ?"), Stella n'avait
+en main que des signaux AGRÉGÉS — jamais la liste des vraies sorties récentes (titres/zones/RPE/
+ressentis) à citer. Ni l'un ni l'autre des deux mécanismes existants ne comblait ce trou.
+
+**`buildRecentActivitiesDigest()`/`formatRecentActivitiesDigest()`** (`coach-chat-types.ts`, purs/
+testés) — jamais un nouvel appel IA/fetch : construits depuis `recentHistoryActivities` (déjà fetché
+par `use-coach-chat.ts` pour `create_training_plan`, fenêtre 90j), réduits côté client à une fenêtre
+de ~14 jours (`RECENT_ACTIVITIES_DEFAULT_WINDOW_DAYS`) et 10 entrées max
+(`RECENT_ACTIVITIES_MAX_ENTRIES`), la plus récente en premier. Mêmes helpers déjà sourcés/testés
+ailleurs dans l'app, jamais une deuxième classification : `completedRideZone()` (zone Coggan, comme
+le calendrier du plan/`summarizeRecentSessions`), `bestRpe()`/`activity.feel` +
+`intervalsFeelToFeelingLevel()` (même sens d'échelle que le reste de l'app depuis le correctif
+`feelToScore`). `isReimportedStrengthActivityType()` exclut les entrées WeightTraining réimportées
+(même garde que `use-governor.ts`) — ce digest est un regard cycliste, la musculation vit dans son
+propre flux (`strengthSessionLogs`).
+
+**`recentActivitiesDigest`** (nouveau champ optionnel sur `CoachChatInput`, `coach-chat-flow.ts`) —
+texte déjà entièrement composé par l'appelant (même convention que `rideDebrief.summaryForPrompt`),
+injecté sous un bloc "ACTIVITÉS RÉCENTES" dans le contexte. Nouvelle règle de prompt dédiée,
+distincte du debrief post-sortie (celui-ci porte sur UNE sortie précise, déclenché automatiquement ;
+celle-ci porte sur PLUSIEURS sorties, à la demande de l'athlète, à tout moment) : pour un bilan
+général, croiser ces vraies sorties avec la récupération/le gouverneur déjà dans le contexte plutôt
+que de rester abstraite, citer les vraies dates/zones/RPE, et ne JAMAIS inventer une zone/un RPE/un
+ressenti absent de la liste.
+
+**`use-coach-chat.ts`** — `recentActivitiesDigest` calculé en `useMemo` depuis
+`recentHistoryActivities.data`/`athlete.data?.ftp`/`todayId` (tous déjà en main), passé dans
+`baseInput` à côté des autres blocs de contexte — zéro lecture Firestore/Intervals.icu
+supplémentaire.
+
+Tests (`coach-chat-types.test.ts`, 11 nouveaux : fenêtre 14j, exclusion WeightTraining, tri +
+plafond `maxEntries`, classification de zone depuis `icu_intensity` jamais traitée comme une
+fraction 0-1, zone `null` sans donnée exploitable, RPE/Feel lus et convertis, repli sur le type
+d'activité si le nom est vide, les deux cas de `formatRecentActivitiesDigest`) — 1237/1237 au
+total, tsc/eslint/build clean. Comme pour `recalibrate_plan`/`create_training_plan` avant lui,
+invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`) — à confirmer par
+l'utilisateur à la prochaine conversation Stella qui demande un bilan sur plusieurs sorties
+récentes.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

@@ -10,6 +10,11 @@
 // via useLifestyleData) so Stella isn't a second, disconnected notion of
 // the athlete.
 //
+// recentActivitiesDigest (chantier "Stella — revue des activités récentes",
+// voir CLAUDE.md) gives Stella a grounded multi-ride view on demand ("how
+// have I been doing lately?"), distinct from the automatic one-ride-at-a-
+// time post-ride debrief below.
+//
 // Stella's tool calls (update_goal, add_goal, add_remembered_fact,
 // update_injury_status — see coach-chat-flow.ts) can't be executed by the
 // flow itself: it runs server-side with no authenticated Firestore client.
@@ -37,7 +42,7 @@ import { fitCriticalPower } from '@/domain/cycling/metrics/criticalPower'
 import { buildCoachContext } from './coach-context'
 import { coachChat, type CoachChatMessage, type CoachChatToolCall } from '@/ai/flows/coach-chat-flow'
 import { describeActionDispatchError } from '@/lib/utils'
-import { trimChatHistoryForPrompt, isSendableChatMessage, isDuplicateFact } from './coach-chat-types'
+import { trimChatHistoryForPrompt, isSendableChatMessage, isDuplicateFact, buildRecentActivitiesDigest, formatRecentActivitiesDigest } from './coach-chat-types'
 import { intervalsFeelToFeelingLevel } from './session-feedback-types'
 import { currentPlanWeek, type PlanWeek } from './training-plan-types'
 import { upcomingGoals, isQualityGoal, type CoachGoal } from './coach-memory-types'
@@ -398,6 +403,19 @@ export function useCoachChat() {
   })
   const trainingPrefs = useTrainingPreferences()
 
+  // Chantier "Stella — revue des activités récentes" (voir CLAUDE.md) —
+  // comble le trou entre le debrief post-sortie (une sortie précise, juste
+  // après elle) et le contexte agrégé habituel (CTL/ATL/TSB/gouverneur) :
+  // pour "comment j'ai été ces derniers jours ?", Stella a ici de vraies
+  // sorties à citer (titre/zone/RPE/ressenti), pas seulement des signaux
+  // agrégés. Dérivé de `recentHistoryActivities` déjà fetché ci-dessus
+  // (90j, pour create_training_plan) — zéro fetch supplémentaire, juste une
+  // fenêtre plus courte et un format texte compact (voir coach-chat-types.ts).
+  const recentActivitiesDigest = useMemo(
+    () => formatRecentActivitiesDigest(buildRecentActivitiesDigest(recentHistoryActivities.data, athlete.data?.ftp, todayId)),
+    [recentHistoryActivities.data, athlete.data?.ftp, todayId]
+  )
+
   const [isSending, setIsSending] = useState(false)
 
   const sendMessage = useCallback(async (text: string): Promise<boolean> => {
@@ -451,6 +469,7 @@ export function useCoachChat() {
           readiness: lifestyle.readiness ?? undefined,
         } : undefined,
         weeklyAvailabilityMinutes: trainingPrefs.data?.weeklyAvailabilityMinutes,
+        recentActivitiesDigest,
         availableGoals: memory.goals.map((g) => ({ id: g.id, eventName: g.eventName, eventDate: g.eventDate, targetOutcome: g.targetOutcome, priority: g.priority })),
         availableInjuries: memory.injuries.map((i) => ({ id: i.id, bodyRegion: i.bodyRegion, status: i.status })),
         rideDebrief: activeDebrief ? {
@@ -516,7 +535,7 @@ export function useCoachChat() {
     } finally {
       setIsSending(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow, activeDebrief, intervalsCreds, trainingPrefs.data, createPlan, generateWeekSessions])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow, activeDebrief, intervalsCreds, trainingPrefs.data, createPlan, generateWeekSessions, recentActivitiesDigest])
 
   const clearHistory = useCallback(async () => {
     if (!user || !db) return
