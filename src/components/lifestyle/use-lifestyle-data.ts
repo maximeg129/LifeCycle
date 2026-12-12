@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { collection, query, orderBy, where, Timestamp } from 'firebase/firestore'
 import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase'
 import { useWellness } from '@/hooks/use-intervals'
+import { useWhoopWellness } from '@/components/cycling/use-whoop'
 import {
   type HealthMetric,
   type HealthGoal,
@@ -69,10 +70,22 @@ export function useLifestyleData(days: number = HISTORY_DAYS) {
   // widening the requested range here costs nothing extra.
   const wellness = useWellness(extendedOldestDayId, newestDayId)
 
+  // Lecture directe WHOOP (voir use-whoop.ts) — retour utilisateur : le
+  // relais WHOOP → Intervals.icu → cette app était trop lent. Scopée au
+  // jour le plus récent de la fenêtre (`newestDayId`, "aujourd'hui" pour
+  // tout appelant par défaut) : c'est précisément la latence que ce
+  // chantier corrige, pas un ré-historique complet (l'API WHOOP n'offre
+  // de toute façon qu'un "dernier enregistrement scoré", pas un
+  // enregistrement par date arbitraire demandée — voir whoop-api.ts). Sans
+  // connexion WHOOP, `whoop.data` reste `null` et ce hook dégrade
+  // exactement comme avant ce chantier (manuel > Intervals.icu seul).
+  const whoop = useWhoopWellness()
+
   const derived = useMemo(() => {
     const list = metrics || []
     const wellnessByDay = new Map<string, WellnessLike>(wellness.data.map((w) => [w.id, w]))
-    const extendedDailySeries = buildMergedDailySeries(list, wellnessByDay, extendedDayIds)
+    const whoopByDay = whoop.data && newestDayId ? new Map<string, WellnessLike>([[newestDayId, whoop.data]]) : undefined
+    const extendedDailySeries = buildMergedDailySeries(list, wellnessByDay, extendedDayIds, whoopByDay)
     // The publicly-returned series stays exactly `days` long, sliced off
     // the end of the wider fetch — every existing consumer sees the same
     // shape as before this change.
@@ -87,7 +100,7 @@ export function useLifestyleData(days: number = HISTORY_DAYS) {
       .map((d) => ({ dayId: d.dayId, value: computeReadiness(d, extendedDailySeries) }))
       .filter((d): d is { dayId: string; value: number } => d.value != null)
     return { dailySeries, latest, readiness, readinessSeries }
-  }, [metrics, extendedDayIds, baselineLookbackDays, wellness.data])
+  }, [metrics, extendedDayIds, baselineLookbackDays, wellness.data, whoop.data, newestDayId])
 
   return {
     uid,
@@ -95,6 +108,10 @@ export function useLifestyleData(days: number = HISTORY_DAYS) {
     dayIds,
     metrics: metrics || [],
     goals: goals || [],
+    // `whoop.isLoading` est délibérément EXCLU d'ici — bloquer ce hook sur
+    // le fetch WHOOP réintroduirait exactement la latence que ce chantier
+    // corrige (manuel + Intervals.icu restent affichables immédiatement,
+    // WHOOP vient enrichir dès qu'il arrive, jamais un prérequis).
     isLoading: loadingMetrics || loadingGoals || wellness.isLoading,
     // Surfaced so the page can say *why* it's empty (not connected, connected
     // but nothing synced yet, or a fetch error) instead of just showing "—"
@@ -103,6 +120,14 @@ export function useLifestyleData(days: number = HISTORY_DAYS) {
       isConfigured: wellness.isConfigured,
       error: wellness.error,
       hasAnyEntry: wellness.data.length > 0,
+    },
+    // Même forme que wellnessStatus, pour un futur affichage "source" sans
+    // dupliquer la logique de statut — pas encore consommé par aucune UI
+    // dans cette pièce (voir CLAUDE.md, portée Phase 1).
+    whoopStatus: {
+      isConfigured: whoop.isConfigured,
+      error: whoop.error,
+      hasData: whoop.data != null,
     },
     ...derived,
   }

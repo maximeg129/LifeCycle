@@ -169,10 +169,25 @@ function sleepQualityBandToScore(band: number | undefined): number | undefined {
  * wellness reading — the manual entry always wins field-by-field when
  * present, so a correction the user typed in is never silently overwritten,
  * but a day nobody logged by hand still shows real data instead of "—".
+ *
+ * `whoop` (optional, third tier) — retour utilisateur : "récupérer les
+ * health data automatiquement... c'est derrière le refresh d'intervals ce
+ * qui est inefficace." Une lecture DIRECTE de l'API WHOOP (voir
+ * use-whoop.ts/whoop-api.ts), en plus du relais WHOOP→Intervals.icu déjà
+ * en place. Priorité : manuel > WHOOP direct > Intervals.icu — WHOOP
+ * gagne sur Intervals.icu dès qu'une valeur réelle est disponible (plus
+ * fraîche, sans attendre le propre calendrier de sync d'Intervals.icu),
+ * mais ne gagne jamais sur une correction manuelle. Même forme
+ * (`WellnessLike`) que `wellness` — réutilise la même conversion
+ * sleepSecs→heures et la même règle sleepScore-prioritaire-sur-la-bande
+ * 1-4, jamais une deuxième logique de lecture. Omis par défaut (undefined)
+ * — tout appelant qui ne connaît pas encore WHOOP (ex. use-governor.ts)
+ * garde exactement le comportement d'avant ce chantier.
  */
-export function mergeDailyWellness(manual: HealthMetricLike | undefined, wellness: WellnessLike | undefined): HealthMetricLike | undefined {
-  if (!wellness) return manual
-  const sleepHoursFromWellness = wellness.sleepSecs != null ? Math.round((wellness.sleepSecs / 3600) * 10) / 10 : undefined
+export function mergeDailyWellness(manual: HealthMetricLike | undefined, wellness: WellnessLike | undefined, whoop?: WellnessLike): HealthMetricLike | undefined {
+  if (!wellness && !whoop) return manual
+  const sleepHoursFromWellness = wellness?.sleepSecs != null ? Math.round((wellness.sleepSecs / 3600) * 10) / 10 : undefined
+  const sleepHoursFromWhoop = whoop?.sleepSecs != null ? Math.round((whoop.sleepSecs / 3600) * 10) / 10 : undefined
   // Bug caught live (user feedback, a screenshot of their own Intervals.icu
   // day view showing "82 Q2" side by side): wellness.sleepQuality is NOT a
   // percentage — it's Intervals.icu's own derived 1-4 band (1=Great 90-100,
@@ -183,16 +198,19 @@ export function mergeDailyWellness(manual: HealthMetricLike | undefined, wellnes
   // here silently turned a "Good" night (2) into "Qualité 2%". sleepScore
   // is the real 0-100 value; sleepQualityBandToScore() is only a fallback
   // for the (per Intervals.icu's own docs, unlikely) case a source
-  // supplies the band without the score it's derived from.
-  const sleepQualityFromWellness = wellness.sleepScore ?? sleepQualityBandToScore(wellness.sleepQuality)
+  // supplies the band without the score it's derived from. WHOOP's own
+  // sleep score (parsed by parseWhoopSleep in whoop-api.ts) is already a
+  // direct 0-100 performance percentage — no band to fall back on there.
+  const sleepQualityFromWellness = wellness?.sleepScore ?? sleepQualityBandToScore(wellness?.sleepQuality)
+  const sleepQualityFromWhoop = whoop?.sleepScore
   return {
     date: manual?.date ?? null,
-    sleepHours: manual?.sleepHours ?? sleepHoursFromWellness,
-    sleepQuality: manual?.sleepQuality ?? sleepQualityFromWellness,
-    hrv: manual?.hrv ?? wellness.hrv,
-    restingHR: manual?.restingHR ?? wellness.restingHR,
+    sleepHours: manual?.sleepHours ?? sleepHoursFromWhoop ?? sleepHoursFromWellness,
+    sleepQuality: manual?.sleepQuality ?? sleepQualityFromWhoop ?? sleepQualityFromWellness,
+    hrv: manual?.hrv ?? whoop?.hrv ?? wellness?.hrv,
+    restingHR: manual?.restingHR ?? whoop?.restingHR ?? wellness?.restingHR,
     stressScore: manual?.stressScore, // no reliable auto-synced equivalent — manual only
-    mood: manual?.mood ?? wellness.mood,
+    mood: manual?.mood ?? whoop?.mood ?? wellness?.mood,
     // Mêmes raisons que stressScore — aucune source auto-synced n'expose
     // "malade"/"courbatures"/"alcool", manuel uniquement.
     isIll: manual?.isIll,
@@ -208,14 +226,14 @@ export function mergeDailyWellness(manual: HealthMetricLike | undefined, wellnes
  * Santé reflect a connected WHOOP/Intervals.icu account without requiring
  * the user to re-type numbers the device already captured.
  */
-export function buildMergedDailySeries(manualMetrics: HealthMetricLike[], wellnessByDay: Map<string, WellnessLike>, dayIds: string[]): (HealthMetricLike & { dayId: string })[] {
+export function buildMergedDailySeries(manualMetrics: HealthMetricLike[], wellnessByDay: Map<string, WellnessLike>, dayIds: string[], whoopByDay?: Map<string, WellnessLike>): (HealthMetricLike & { dayId: string })[] {
   const manualByDay = new Map<string, HealthMetricLike>()
   for (const m of manualMetrics) {
     const id = dayIdFromMetric(m)
     if (id) manualByDay.set(id, m)
   }
   return dayIds.map((dayId) => {
-    const merged = mergeDailyWellness(manualByDay.get(dayId), wellnessByDay.get(dayId)) ?? { date: null }
+    const merged = mergeDailyWellness(manualByDay.get(dayId), wellnessByDay.get(dayId), whoopByDay?.get(dayId)) ?? { date: null }
     // The day's date always reflects dayId, not just whatever the manual doc's
     // Timestamp happened to carry — so a wellness-only day (no manual entry)
     // still displays correctly as "last measured" once it has any data.

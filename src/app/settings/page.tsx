@@ -25,6 +25,7 @@ import { NotificationPrefsCard } from '@/components/settings/notification-prefs-
 import { DangerZoneCard } from '@/components/settings/danger-zone-card'
 import { StravaCard } from '@/components/settings/strava-card'
 import { IntervalsOAuthCard } from '@/components/settings/intervals-oauth-card'
+import { WhoopCard } from '@/components/settings/whoop-card'
 import { PushNotificationsCard } from '@/components/settings/push-notifications-card'
 import { WeatherPreferencesCard } from '@/components/settings/weather-preferences-card'
 import { SyncButton } from '@/components/cycling/sync-button'
@@ -286,6 +287,13 @@ export default function SettingsPage() {
             recevoir les webhooks Intervals.icu et déclencher l'analyse IA
             automatique + notification, même app fermée. */}
         <IntervalsOAuthCard />
+
+        {/* ── WHOOP (lecture directe HRV/FC repos/sommeil) ────────────
+            Retour utilisateur : le relais WHOOP → Intervals.icu → cette
+            app (une fois par session) était trop lent — cette connexion
+            lit HRV/FC repos/sommeil directement depuis WHOOP, en plus
+            d'Intervals.icu, jamais à la place (voir use-whoop.ts). */}
+        <WhoopCard />
 
         {/* ── Strava ───────────────────────────────────────────────── */}
         <StravaCard />
