@@ -78,6 +78,19 @@ const CoachChatInputSchema = z.object({
     hrv: z.number().optional().describe('ms'),
     readiness: z.number().optional().describe('0-100'),
   }).optional().describe('Last night\'s sleep/HRV/readiness, auto-synced from Intervals.icu (or manually logged).'),
+  weeklyAvailabilityMinutes: z.array(z.number()).length(7).optional().describe('Minutes disponibles Lundi→Dimanche (settings/trainingPreferences) — absent ou tout à zéro si jamais configuré, create_training_plan échoue alors tant que ce n\'est pas réglé via set_weekly_availability.'),
+  /**
+   * Chantier "Stella — revue des activités récentes" (voir CLAUDE.md) —
+   * déjà composé par l'appelant (formatRecentActivitiesDigest,
+   * coach-chat-types.ts) depuis les activités Intervals.icu déjà chargées,
+   * jamais une donnée brute à reformater ici. Comble le trou entre le
+   * debrief automatique (une sortie précise, juste après elle) et le
+   * contexte agrégé habituel (CTL/ATL/TSB/gouverneur) : pour une question
+   * du type "comment j'ai été ces derniers jours ?", Stella a ici de vrais
+   * titres/zones/RPE/ressentis à citer plutôt que seulement des signaux
+   * agrégés.
+   */
+  recentActivitiesDigest: z.string().optional().describe("Fenêtre des ~14 derniers jours d'activités vélo réelles (titre/durée/zone/RPE/ressenti), la plus récente en premier — pour répondre aux questions de revue générale ('comment j'ai été ces derniers jours ?'), pas seulement au debrief d'une sortie précise."),
   availableGoals: z.array(z.object({
     id: z.string(),
     eventName: z.string(),
@@ -221,6 +234,39 @@ const setWeeklyAvailabilityTool: Anthropic.Tool = {
   },
 };
 
+const createTrainingPlanTool: Anthropic.Tool = {
+  name: 'create_training_plan',
+  description:
+    "Crée un NOUVEAU plan de saison autour d'un ou plusieurs objectifs DATÉS déjà en mémoire (course/" +
+    "cyclosportive/camp — jamais un objectif de qualité, qui n'a pas de date : ceux-ci sont de toute façon " +
+    "TOUJOURS inclus automatiquement en plus, pas besoin de les citer). Archive l'ancien plan actif s'il y en " +
+    "a déjà un (un seul plan actif à la fois). Nécessite une disponibilité hebdomadaire DÉJÀ configurée " +
+    "(set_weekly_availability) — si elle est manquante ou à zéro, l'outil échoue et te le dit : demande-la " +
+    "d'abord à l'athlète (les 7 jours) et appelle set_weekly_availability avant de réessayer. Utilise l'id " +
+    "exact fourni dans OBJECTIFS DISPONIBLES ci-dessus pour chaque objectif daté visé — jamais un id inventé.",
+  input_schema: {
+    type: 'object',
+    properties: {
+      goalIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Ids des objectifs DATÉS (OBJECTIFS DISPONIBLES) que ce plan doit viser — au moins un requis.',
+      },
+    },
+    required: ['goalIds'],
+  },
+};
+
+const regenerateCurrentWeekTool: Anthropic.Tool = {
+  name: 'regenerate_current_week',
+  description:
+    "Régénère entièrement le contenu de la semaine EN COURS du plan actif — exactement le même geste que le " +
+    "bouton \"Régénérer\" de l'onglet Plan : recompose les séances type depuis la phase/le focus/le volume " +
+    "cible déjà fixés pour cette semaine (ne change jamais la phase/le focus eux-mêmes, seulement les séances). " +
+    "Aucun paramètre. Échoue proprement (et te le dit) s'il n'y a aucun plan actif.",
+  input_schema: { type: 'object', properties: {} },
+};
+
 const recalibratePlanTool: Anthropic.Tool = {
   name: 'recalibrate_plan',
   description:
@@ -256,6 +302,7 @@ const logRideFeedbackTool: Anthropic.Tool = {
 const COACH_TOOLS: Anthropic.Tool[] = [
   updateGoalTool, addGoalTool, addRememberedFactTool, updateInjuryStatusTool,
   setStrengthTrainingPreferenceTool, setWeeklyAvailabilityTool, recalibratePlanTool,
+  createTrainingPlanTool, regenerateCurrentWeekTool,
 ];
 
 export async function coachChat(input: CoachChatInput): Promise<FlowResult<CoachChatOutput>> {
@@ -275,6 +322,12 @@ export async function coachChat(input: CoachChatInput): Promise<FlowResult<Coach
     const r = parsedInput.recovery;
     contextLines.push(`RÉCUPÉRATION (nuit dernière) : sommeil ${r.sleepHours != null ? `${r.sleepHours}h` : 'n/a'}${r.sleepQuality != null ? ` (${r.sleepQuality}%)` : ''}, HRV ${r.hrv != null ? `${r.hrv}ms` : 'n/a'}, readiness ${r.readiness != null ? `${r.readiness}/100` : 'n/a'}`);
   }
+  if (parsedInput.weeklyAvailabilityMinutes) {
+    const total = parsedInput.weeklyAvailabilityMinutes.reduce((s, m) => s + m, 0)
+    contextLines.push(total > 0
+      ? `DISPONIBILITÉ HEBDOMADAIRE CONFIGURÉE : ${total} min/semaine (Lundi→Dimanche : ${parsedInput.weeklyAvailabilityMinutes.join('/')} min).`
+      : 'DISPONIBILITÉ HEBDOMADAIRE : jamais configurée (tous les jours à 0) — create_training_plan échouera tant qu\'elle ne l\'est pas, demande-la à l\'athlète puis appelle set_weekly_availability.');
+  }
   if (parsedInput.availableGoals) {
     contextLines.push(parsedInput.availableGoals.length > 0
       ? `OBJECTIFS DISPONIBLES (id à utiliser tel quel avec update_goal) :\n${parsedInput.availableGoals.map((g) => `- [${g.id}] ${g.eventName} (${g.eventDate ?? 'objectif de qualité, pas de date'}, priorité ${g.priority}) : ${g.targetOutcome}`).join('\n')}`
@@ -288,6 +341,9 @@ export async function coachChat(input: CoachChatInput): Promise<FlowResult<Coach
   if (parsedInput.rideDebrief) {
     const rd = parsedInput.rideDebrief;
     contextLines.push(`SORTIE À DEBRIEFER [id: ${rd.activityId}] (${rd.date}${rd.activityName ? ` — ${rd.activityName}` : ''}) :\n${rd.summaryForPrompt}`);
+  }
+  if (parsedInput.recentActivitiesDigest) {
+    contextLines.push(`ACTIVITÉS RÉCENTES (vélo, ~14 derniers jours, la plus récente en premier) :\n${parsedInput.recentActivitiesDigest}`);
   }
 
   const coachContextBlock = parsedInput.coachContext ? `${parsedInput.coachContext}\n\n` : '';
@@ -329,14 +385,25 @@ Actions que tu peux réellement effectuer (via les outils fournis) :
   changer ?") — utilise recalibrate_plan. Aucun paramètre : l'outil regarde lui-même la dernière semaine
   terminée et ajuste ou non les semaines restantes ; rapporte honnêtement le résultat (rien à recalibrer,
   ou ce qui a changé et pourquoi) plutôt que d'affirmer un changement s'il n'y en a pas eu.
+- Créer un nouveau plan de saison (ex: "crée-moi un plan pour ma course du 14 mars", "prépare-moi un plan
+  d'entraînement") — utilise create_training_plan avec les ids des objectifs DATÉS visés (jamais un
+  objectif de qualité, inclus automatiquement). Vérifie D'ABORD que la disponibilité hebdomadaire est
+  déjà connue (contexte PLAN EN COURS / ou demande-la si aucun plan n'existe encore) — si elle n'est pas
+  configurée, demande les 7 jours à l'athlète et appelle set_weekly_availability avant create_training_plan,
+  jamais les deux en même temps sans savoir. Si un plan est déjà actif, dis clairement qu'un nouveau plan
+  remplacera (archivera) l'actuel avant d'appeler l'outil, pour que l'athlète ne soit pas surpris.
+- Régénérer le contenu de la semaine en cours (ex: "recompose les séances de cette semaine", "régénère ma
+  semaine") — utilise regenerate_current_week. Aucun paramètre ; ne change jamais la phase/le focus de la
+  semaine elle-même, seulement ses séances types — précise-le si l'athlète semble en attendre plus (ex. un
+  changement de phase, qui relève de recalibrate_plan ou d'un nouveau plan).
 - Si la demande est ambiguë (plusieurs objectifs possibles, information manquante), pose une question de
   clarification au lieu de deviner ou d'appeler un outil avec un id incertain.
 - Après un appel d'outil réussi, confirme brièvement ce qui a été changé dans ta réponse suivante.
 - Tu ne peux PAS supprimer un objectif ou une blessure depuis la conversation — oriente vers le bouton
   "Mémoire coach" de l'onglet Plan pour une suppression.
-- Tu ne peux PAS créer un nouveau plan d'entraînement depuis zéro ni composer/régénérer toi-même le
-  contenu d'une semaine — ce sont des actions de l'onglet Aujourd'hui (formulaire "Nouveau plan",
-  bouton "Régénérer"), pas des outils que tu as ici.
+- Tu ne génères PAS toi-même le script détaillé d'UNE séance isolée (c'est le rôle des onglets Aujourd'hui/
+  Plan, avec un format précis à respecter) — mais tu PEUX créer un plan entier ou régénérer le contenu
+  d'une semaine via les deux outils ci-dessus.
 
 Debrief post-sortie (uniquement quand une "SORTIE À DEBRIEFER" figure dans le contexte ci-dessus) :
 - Si aucune réponse de l'athlète à propos de cette sortie n'apparaît encore dans l'historique de la
@@ -358,12 +425,26 @@ Debrief post-sortie (uniquement quand une "SORTIE À DEBRIEFER" figure dans le c
   initiative à l'issue de ce debrief ; utilise-les seulement si l'athlète te le demande explicitement
   dans la conversation, exactement comme pour toute autre demande de ce type.
 
+Revue des activités récentes (quand "ACTIVITÉS RÉCENTES" figure dans le contexte ci-dessus) :
+- Si l'athlète demande un bilan général ("comment j'ai été ces derniers jours ?", "est-ce que je m'entraîne
+  trop ?", "donne-moi ton avis sur mes dernières sorties"), appuie-toi sur CETTE liste (titres/zones/RPE/
+  ressentis réels) croisée avec la récupération (sommeil/HRV/readiness) et le gouverneur de charge interne
+  déjà dans le contexte — jamais une impression générique. Cite les vraies sorties (date, zone, RPE) plutôt
+  que de rester abstraite, et relie-les explicitement à la tendance de récupération quand c'est pertinent
+  (ex: "deux sorties Z4 en 3 jours avec un HRV qui recule, ça vaut la peine de lever le pied").
+- N'invente JAMAIS une zone/un RPE/un ressenti qui ne figure pas dans cette liste — une activité sans RPE/
+  ressenti connu reste silencieuse sur ce point plutôt que deviné.
+- Distincte du debrief post-sortie ci-dessus : celui-ci porte sur UNE sortie précise juste après elle,
+  déclenché automatiquement ; une question de revue générale porte sur PLUSIEURS sorties, à la demande de
+  l'athlète, à tout moment.
+
 Limites importantes :
-- Tu peux discuter d'une séance, donner un avis, expliquer un choix — mais tu ne génères PAS toi-même de
-  séance structurée à envoyer sur Intervals.icu ni de plan d'entraînement complet : ce sont les onglets
-  dédiés "Aujourd'hui" et "Plan" qui font ça, avec un format précis. Si on te demande une séance du
-  jour ou un plan complet, réponds normalement sur le fond (ex: donne une idée générale) mais renvoie vers
-  ces onglets pour la version structurée envoyable.
+- Tu peux discuter d'une séance, donner un avis, expliquer un choix — mais tu ne génères PAS toi-même le
+  script détaillé d'UNE séance isolée à envoyer sur Intervals.icu (ex. "propose-moi une sortie pour
+  demain") : c'est le rôle de l'onglet dédié "Aujourd'hui", avec un format précis. Si on te demande une
+  séance du jour précise, réponds normalement sur le fond (ex: donne une idée générale) mais renvoie vers
+  cet onglet pour la version structurée envoyable. En revanche, pour un PLAN ENTIER (create_training_plan)
+  ou le contenu d'une SEMAINE complète (regenerate_current_week), tu as de vrais outils — utilise-les.
 - Tu n'as pas accès à des informations médicales au-delà de ce que l'utilisateur a lui-même renseigné dans
   Coach Mémoire — pour une vraie blessure ou douleur, rappelle de consulter un professionnel de santé.`;
 

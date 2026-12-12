@@ -10,6 +10,11 @@
 // via useLifestyleData) so Stella isn't a second, disconnected notion of
 // the athlete.
 //
+// recentActivitiesDigest (chantier "Stella — revue des activités récentes",
+// voir CLAUDE.md) gives Stella a grounded multi-ride view on demand ("how
+// have I been doing lately?"), distinct from the automatic one-ride-at-a-
+// time post-ride debrief below.
+//
 // Stella's tool calls (update_goal, add_goal, add_remembered_fact,
 // update_injury_status — see coach-chat-flow.ts) can't be executed by the
 // flow itself: it runs server-side with no authenticated Firestore client.
@@ -22,7 +27,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { collection, doc, getDocs, query, orderBy, setDoc, updateDoc, deleteDoc, arrayUnion, serverTimestamp, Timestamp, where, type Firestore } from 'firebase/firestore'
-import { format } from 'date-fns'
+import { format, subDays } from 'date-fns'
 import { useUser, useFirestore, useCollection, useDoc, useMemoFirebase } from '@/firebase'
 import { useToast } from '@/hooks/use-toast'
 import { errorEmitter } from '@/firebase/error-emitter'
@@ -37,11 +42,15 @@ import { fitCriticalPower } from '@/domain/cycling/metrics/criticalPower'
 import { buildCoachContext } from './coach-context'
 import { coachChat, type CoachChatMessage, type CoachChatToolCall } from '@/ai/flows/coach-chat-flow'
 import { describeActionDispatchError } from '@/lib/utils'
-import { trimChatHistoryForPrompt, isSendableChatMessage, isDuplicateFact } from './coach-chat-types'
+import { trimChatHistoryForPrompt, isSendableChatMessage, isDuplicateFact, buildRecentActivitiesDigest, formatRecentActivitiesDigest } from './coach-chat-types'
 import { intervalsFeelToFeelingLevel } from './session-feedback-types'
 import { currentPlanWeek, type PlanWeek } from './training-plan-types'
+import { upcomingGoals, isQualityGoal, type CoachGoal } from './coach-memory-types'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
 import { useRecalibratePlan, type PlanRecalibrationEntry } from './use-recalibrate-plan'
+import { useCreateTrainingPlan } from './use-create-training-plan'
+import { useGenerateWeekSessions } from './use-generate-week-sessions'
+import { useTrainingPreferences } from './use-training-preferences'
 
 /** Sous-ensemble du plan actif lu ici — voir CLAUDE.md "Stella ajuste le plan" : set_weekly_availability n'écrit jamais dans un plan directement (même restraint que set_strength_training_preference), mais recalibrate_plan a besoin de la forme complète attendue par useRecalibratePlan. */
 interface ActivePlanForChat {
@@ -102,6 +111,8 @@ function describeToolCall(call: CoachChatToolCall): string {
     // quand recalibrateNow() n'avait rien à faire (voir son propre contenu
     // de résultat, qui reste lui honnête sur ce point auprès de Stella).
     case 'recalibrate_plan': return 'Recalibration vérifiée'
+    case 'create_training_plan': return 'Nouveau plan créé'
+    case 'regenerate_current_week': return 'Semaine en cours régénérée'
     case 'log_ride_feedback': return 'Retour de sortie enregistré'
     default: return call.name
   }
@@ -116,6 +127,20 @@ interface ToolContext {
   existingFacts: string[]
   /** Pour log_ride_feedback (écriture sur Intervals.icu) — `null` si non connecté, le tool reste alors best-effort (écrit quand même localement). */
   intervalsCreds: { athleteId: string; apiKey: string } | null
+  /** Pour create_training_plan — tous les objectifs en mémoire (datés ET de qualité), voir use-create-training-plan.ts. */
+  goals: (CoachGoal & { id: string })[]
+  /** yyyy-MM-dd — pour filtrer les objectifs datés "à venir" (upcomingGoals), même règle que plan-tab.tsx. */
+  todayId: string
+  /** Disponibilité hebdomadaire déjà configurée (settings/trainingPreferences) — `undefined` tant que jamais réglée. */
+  weeklyAvailabilityMinutes: number[] | undefined
+  /** `{include, weeklyMinutes}` — préférence musculation déjà en place pour la prochaine génération (même doc que set_strength_training_preference). */
+  strengthPreference: { include: boolean; weeklyMinutes?: number }
+  /** Voir use-create-training-plan.ts — jamais une deuxième logique de génération dupliquée ici. */
+  createPlan: (goals: (CoachGoal & { id: string })[], weeklyMinutes: number, strength?: { include: boolean; weeklyMinutes?: number }) => Promise<boolean>
+  /** La semaine EN COURS du plan actif (currentPlanWeek), `null` si aucun plan actif. */
+  currentWeek: PlanWeek | null
+  /** Voir use-generate-week-sessions.ts — jamais une deuxième logique de génération dupliquée ici. */
+  regenerateWeek: (week: PlanWeek) => Promise<boolean>
 }
 
 async function executeToolCall(db: Firestore, uid: string, call: CoachChatToolCall, ctx: ToolContext): Promise<ToolResult> {
@@ -199,6 +224,31 @@ async function executeToolCall(db: Firestore, uid: string, call: CoachChatToolCa
             ? `Plan recalibré avec succès, suite au bilan de la semaine ${throughWeekNumber}.`
             : 'Rien à recalibrer pour le moment : soit aucun plan actif, soit le plan est déjà à jour par rapport aux semaines terminées.',
         }
+      }
+      case 'create_training_plan': {
+        // Même sélection que handleGenerate() dans plan-tab.tsx : les
+        // objectifs de qualité n'ont jamais de case à cocher, toujours
+        // inclus en plus des objectifs datés explicitement visés — jamais
+        // dupliqué ici, juste le même filtre côté client.
+        const { goalIds } = call.input as { goalIds?: string[] }
+        if (!goalIds || goalIds.length === 0) throw new Error('goalIds manquant')
+        const upcoming = upcomingGoals(ctx.goals, ctx.todayId)
+        const selectedDatedGoals = upcoming.filter((g) => goalIds.includes(g.id))
+        if (selectedDatedGoals.length === 0) throw new Error("Aucun objectif daté à venir ne correspond aux ids fournis — vérifie les ids dans OBJECTIFS DISPONIBLES.")
+        const weeklyMinutes = (ctx.weeklyAvailabilityMinutes ?? []).reduce((s, m) => s + m, 0)
+        if (weeklyMinutes <= 0) {
+          throw new Error("Disponibilité hebdomadaire non configurée — demande à l'athlète ses disponibilités (Lundi à Dimanche) puis appelle set_weekly_availability avant de réessayer.")
+        }
+        const qualityGoals = ctx.goals.filter(isQualityGoal)
+        const ok = await ctx.createPlan([...selectedDatedGoals, ...qualityGoals], weeklyMinutes, ctx.strengthPreference)
+        if (!ok) throw new Error("La génération du plan a échoué côté IA — réessayable, ou vérifie les objectifs visés.")
+        return { toolUseId: call.id, content: 'Nouveau plan créé avec succès.' }
+      }
+      case 'regenerate_current_week': {
+        if (!ctx.currentWeek) throw new Error('Aucun plan actif — impossible de régénérer une semaine.')
+        const ok = await ctx.regenerateWeek(ctx.currentWeek)
+        if (!ok) throw new Error('La régénération de la semaine a échoué côté IA.')
+        return { toolUseId: call.id, content: 'Semaine en cours régénérée avec succès.' }
       }
       case 'log_ride_feedback': {
         const { activityId, rpe, feel, note } = call.input as { activityId?: string; rpe?: number; feel?: number; note?: string }
@@ -336,6 +386,36 @@ export function useCoachChat() {
     autoTrigger: false,
   })
 
+  // Chantier "Stella plan" (voir CLAUDE.md) : create_training_plan/
+  // regenerate_current_week réutilisent les MÊMES hooks partagés que
+  // l'onglet Plan (use-create-training-plan.ts/use-generate-week-sessions.ts,
+  // déjà extraits de use-training-plan.ts pour ce besoin) — jamais une
+  // deuxième logique de génération dupliquée ici. recentHistoryActivities
+  // (90j) même fenêtre que use-training-plan.ts, zéro fetch supplémentaire
+  // (IntervalsProvider déduplique déjà l'appel réseau sous-jacent).
+  const historyOldestId = useMemo(() => format(subDays(new Date(), 90), 'yyyy-MM-dd'), [])
+  const recentHistoryActivities = useActivities(historyOldestId, todayId)
+  const { generate: createPlan } = useCreateTrainingPlan({
+    user, db, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete, lifestyle, recentHistoryActivities,
+  })
+  const { generateWeekSessions } = useGenerateWeekSessions({
+    user, db, activePlan, memory, budget, governor, enduranceIndex, criticalPowerModel, athlete,
+  })
+  const trainingPrefs = useTrainingPreferences()
+
+  // Chantier "Stella — revue des activités récentes" (voir CLAUDE.md) —
+  // comble le trou entre le debrief post-sortie (une sortie précise, juste
+  // après elle) et le contexte agrégé habituel (CTL/ATL/TSB/gouverneur) :
+  // pour "comment j'ai été ces derniers jours ?", Stella a ici de vraies
+  // sorties à citer (titre/zone/RPE/ressenti), pas seulement des signaux
+  // agrégés. Dérivé de `recentHistoryActivities` déjà fetché ci-dessus
+  // (90j, pour create_training_plan) — zéro fetch supplémentaire, juste une
+  // fenêtre plus courte et un format texte compact (voir coach-chat-types.ts).
+  const recentActivitiesDigest = useMemo(
+    () => formatRecentActivitiesDigest(buildRecentActivitiesDigest(recentHistoryActivities.data, athlete.data?.ftp, todayId)),
+    [recentHistoryActivities.data, athlete.data?.ftp, todayId]
+  )
+
   const [isSending, setIsSending] = useState(false)
 
   const sendMessage = useCallback(async (text: string): Promise<boolean> => {
@@ -388,6 +468,8 @@ export function useCoachChat() {
           hrv: lifestyle.latest.hrv,
           readiness: lifestyle.readiness ?? undefined,
         } : undefined,
+        weeklyAvailabilityMinutes: trainingPrefs.data?.weeklyAvailabilityMinutes,
+        recentActivitiesDigest,
         availableGoals: memory.goals.map((g) => ({ id: g.id, eventName: g.eventName, eventDate: g.eventDate, targetOutcome: g.targetOutcome, priority: g.priority })),
         availableInjuries: memory.injuries.map((i) => ({ id: i.id, bodyRegion: i.bodyRegion, status: i.status })),
         rideDebrief: activeDebrief ? {
@@ -412,7 +494,18 @@ export function useCoachChat() {
           finalText = result.data.text
           break
         }
-        const toolResults = await Promise.all(result.data.calls.map((call) => executeToolCall(db, user.uid, call, { recalibrateNow, existingFacts: memory.rememberedFacts, intervalsCreds })))
+        const toolResults = await Promise.all(result.data.calls.map((call) => executeToolCall(db, user.uid, call, {
+          recalibrateNow,
+          existingFacts: memory.rememberedFacts,
+          intervalsCreds,
+          goals: memory.goals,
+          todayId,
+          weeklyAvailabilityMinutes: trainingPrefs.data?.weeklyAvailabilityMinutes,
+          strengthPreference: { include: !!trainingPrefs.data?.includeStrengthTraining, weeklyMinutes: trainingPrefs.data?.strengthWeeklyMinutes },
+          createPlan,
+          currentWeek: planWeek,
+          regenerateWeek: generateWeekSessions,
+        })))
         for (let i = 0; i < result.data.calls.length; i++) {
           if (!toolResults[i].isError) executedActions.push(describeToolCall(result.data.calls[i]))
         }
@@ -442,7 +535,7 @@ export function useCoachChat() {
     } finally {
       setIsSending(false)
     }
-  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow, activeDebrief, intervalsCreds])
+  }, [user, db, memory.injuries, memory.lifestyle, memory.goals, memory.rememberedFacts, budget.realized, budget.target, budget.baseline, budget.trend, budget.exceedsThresholdKJPerKg, governor.status, governor.trainingLoad, enduranceIndex, criticalPowerModel, todayId, athlete.isConfigured, athlete.data, planWeek, lifestyle.latest, lifestyle.readiness, messages, toast, recalibrateNow, activeDebrief, intervalsCreds, trainingPrefs.data, createPlan, generateWeekSessions, recentActivitiesDigest])
 
   const clearHistory = useCallback(async () => {
     if (!user || !db) return
