@@ -6941,6 +6941,134 @@ tsc/eslint/build clean. **Non vérifié à l'écran** (même limite `favicon.ico
 ailleurs dans ce fichier) — à confirmer par l'utilisateur au premier rendu réel, en particulier la
 comparaison effective avec sa propre page de zones Intervals.icu.
 
+## Stella plan — créer un plan de saison / régénérer la semaine en cours depuis la conversation
+
+Retour utilisateur, chantier backlog déjà cadré (`AskUserQuestion`, groupe C) : "Next Stella plan" —
+l'item "Stella crée un plan / régénère une semaine", explicitement mis en attente le temps de traiter
+d'abord la connexion WHOOP (voir chantier précédent). Lève la limite documentée deux fois dans ce
+fichier ("Stella ajuste le plan" puis répétée dans son propre prompt système) : Stella pouvait déjà
+ajuster une préférence (disponibilité/musculation) et recalibrer un plan EXISTANT, mais ne pouvait
+"toujours PAS créer un nouveau plan ni composer/régénérer elle-même le contenu d'une semaine."
+
+**Audit avant code** — `use-training-plan.ts`'s `generate()` (création d'un plan) et
+`use-generate-week-sessions.ts`'s `generateWeekSessions()` (contenu d'une semaine, déjà extrait et
+partagé par l'onglet Plan ET "Aujourd'hui") sont les deux SEULS chemins réels derrière les boutons
+"Générer le plan"/"Régénérer" — exactement comme `recalibrate_plan` réutilise déjà `use-recalibrate-
+plan.ts`'s `recalibrateNow()` (voir CLAUDE.md, "Stella ajuste le plan") plutôt que de dupliquer la
+logique. `generateWeekSessions` était déjà extrait et directement réutilisable ; `generate()`
+(création de plan), lui, vivait encore inline dans `use-training-plan.ts` — la même extraction que
+`useRecalibratePlan`/`useGenerateWeekSessions` avant lui, pour la même raison.
+
+**`use-create-training-plan.ts`** (nouveau, extrait tel quel depuis `use-training-plan.ts`'s
+`generate()` — même paramétrage "données déjà chargées par l'appelant" que les deux extractions
+précédentes, aucune lecture Firestore/Intervals.icu supplémentaire pour `use-coach-chat.ts`, son
+second appelant) — `use-training-plan.ts` l'appelle désormais lui-même au lieu de définir `generate`
+inline, comportement identique pour son appelant existant (`plan-tab.tsx`). **Pourquoi une extraction
+plutôt que `use-coach-chat.ts` appelant directement `useTrainingPlan()`** : ce dernier porte aussi
+trois `useEffect` à effet de bord (auto-reprogrammation des séances manquées, reséquencement
+mécanique de la fenêtre glissante, ajustement IA quotidien de la fenêtre glissante) — en instancier
+une DEUXIÈME fois depuis le panneau Stella (monté sur CHAQUE page authentifiée, voir "Coach : un seul
+onglet") aurait risqué une course entre deux instances pour le même ajustement IA quotidien
+(`lastRollingAdjustmentDate`), ou simplement deux écritures Firestore redondantes pour les deux
+effets mécaniques — jamais acceptable pour un panneau qui peut être monté en plus de l'onglet Plan
+lui-même. L'extraction minimale (générer un plan, sans aucun de ces trois effets) évite ce risque
+par construction.
+
+**Deux nouveaux outils** (`coach-chat-flow.ts`), en plus des 7 déjà en place :
+- **`create_training_plan`** — `goalIds: string[]` (objectifs DATÉS visés, ids d'OBJECTIFS
+  DISPONIBLES) ; les objectifs de QUALITÉ restent toujours inclus automatiquement côté exécution
+  (jamais une case à cocher, même règle que `plan-tab.tsx`'s `NewPlanForm` — "ils s'appliquent par
+  construction"), le modèle n'a donc jamais besoin de les citer. Nécessite une disponibilité
+  hebdomadaire DÉJÀ configurée (`settings/trainingPreferences`, nouveau champ `weeklyAvailability
+  Minutes` sur `CoachChatInput`, rendu en contexte "DISPONIBILITÉ HEBDOMADAIRE CONFIGURÉE : N min/
+  semaine" ou un repli explicite si jamais réglée) — sinon l'outil échoue avec un message qui
+  instruit Stella de demander les 7 jours puis d'appeler `set_weekly_availability` avant de
+  réessayer, jamais une génération à volume zéro. Reprend aussi la préférence musculation déjà en
+  place (`includeStrengthTraining`/`strengthWeeklyMinutes`, le même doc que
+  `set_strength_training_preference`) — jamais un troisième réglage demandé en double dans le tool.
+  Archive l'ancien plan actif s'il y en a un (comportement inchangé de `generate()`) — le prompt
+  système demande explicitement à Stella de le dire à l'athlète AVANT d'appeler l'outil, pour ne
+  jamais surprendre une archivation silencieuse.
+- **`regenerate_current_week`** — aucun paramètre, cible toujours la semaine EN COURS
+  (`currentPlanWeek`, déjà calculée dans `use-coach-chat.ts` pour le contexte `planWeek` envoyé au
+  modèle — réutilisée telle quelle, jamais un deuxième calcul) via `generateWeekSessions()` déjà
+  partagé. Ne change jamais la phase/le focus de la semaine (ça reste `recalibrate_plan`/un nouveau
+  plan) — seulement ses séances types, exactement le bouton "Régénérer" de l'onglet Plan. Scope
+  volontairement limité à la semaine courante (jamais une semaine arbitraire du plan) — même
+  discipline "narrow par défaut" que `recalibrate_plan` (une seule semaine terminée à la fois) et
+  `set_weekly_availability` (jamais de régénération immédiate sans passer par ce même mécanisme).
+
+**Prompt système** — la section "Limites importantes" ne dit plus que Stella "ne génère PAS... de
+plan d'entraînement complet" (devenu faux) : reformulée pour distinguer clairement le script d'UNE
+séance isolée (toujours hors de portée, reste l'onglet Aujourd'hui) du PLAN entier/la SEMAINE
+complète (désormais de vrais outils). Nouvelles règles dans "Actions que tu peux réellement
+effectuer" pour les deux outils, avec le même ton "rapporte honnêtement le résultat" déjà en place
+pour `recalibrate_plan`.
+
+**`use-coach-chat.ts`** — `ToolContext` étendu (`goals`, `todayId`, `weeklyAvailabilityMinutes`,
+`strengthPreference`, `createPlan`, `currentWeek`, `regenerateWeek`) ; `executeToolCall` filtre les
+ids reçus via `upcomingGoals()` (même garde que `plan-tab.tsx` : seuls les objectifs datés À VENIR
+sont sélectionnables, jamais un objectif déjà passé) avant d'ajouter les objectifs de qualité
+(`isQualityGoal`) et d'appeler `createPlan`/`regenerateWeek` — jamais une deuxième logique de
+sélection divergente de celle du formulaire "Nouveau plan". `recentHistoryActivities` (90j, même
+fenêtre que `use-training-plan.ts` pour l'historique d'entraînement injecté dans le prompt de
+génération) et `trainingPrefs` (`useTrainingPreferences()`) sont les deux seules lectures
+réellement nouvelles pour ce hook — bornées au moment où le panneau Stella est monté (son `Sheet`,
+voir "Coach : un seul onglet"), pas un coût permanent sur chaque page.
+
+Aucun nouveau test (extraction de hook + nouveaux tool cases, même discipline que l'extraction
+`use-recalibrate-plan.ts`/`use-generate-week-sessions.ts` avant elle — pas de nouvelle logique pure
+à isoler) — 1228/1228 tests inchangés, tsc/eslint/build clean. Comme pour `recalibrate_plan` avant
+lui, invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`) — à confirmer
+par l'utilisateur à la prochaine conversation Stella qui demande explicitement la création d'un plan
+ou la régénération de la semaine en cours.
+
+## Stella — revue des activités récentes à la demande (complète le debrief post-sortie)
+
+Retour utilisateur, après la livraison du chantier "Stella plan" ci-dessus : "Will Stella be able to
+feedback on the last activities and gives coach advise based on health point and user activities."
+Diagnostic avant code : le debrief automatique post-sortie (voir "Debrief Stella post-sortie" plus
+haut) couvre déjà le réactif, UNE sortie à la fois juste après elle ; le contexte coach de Stella
+(`buildCoachContext`) porte déjà CTL/ATL/TSB/gouverneur/budget kJ. Mais pour une question de revue
+générale ("comment j'ai été ces derniers jours ?", "est-ce que je m'entraîne trop ?"), Stella n'avait
+en main que des signaux AGRÉGÉS — jamais la liste des vraies sorties récentes (titres/zones/RPE/
+ressentis) à citer. Ni l'un ni l'autre des deux mécanismes existants ne comblait ce trou.
+
+**`buildRecentActivitiesDigest()`/`formatRecentActivitiesDigest()`** (`coach-chat-types.ts`, purs/
+testés) — jamais un nouvel appel IA/fetch : construits depuis `recentHistoryActivities` (déjà fetché
+par `use-coach-chat.ts` pour `create_training_plan`, fenêtre 90j), réduits côté client à une fenêtre
+de ~14 jours (`RECENT_ACTIVITIES_DEFAULT_WINDOW_DAYS`) et 10 entrées max
+(`RECENT_ACTIVITIES_MAX_ENTRIES`), la plus récente en premier. Mêmes helpers déjà sourcés/testés
+ailleurs dans l'app, jamais une deuxième classification : `completedRideZone()` (zone Coggan, comme
+le calendrier du plan/`summarizeRecentSessions`), `bestRpe()`/`activity.feel` +
+`intervalsFeelToFeelingLevel()` (même sens d'échelle que le reste de l'app depuis le correctif
+`feelToScore`). `isReimportedStrengthActivityType()` exclut les entrées WeightTraining réimportées
+(même garde que `use-governor.ts`) — ce digest est un regard cycliste, la musculation vit dans son
+propre flux (`strengthSessionLogs`).
+
+**`recentActivitiesDigest`** (nouveau champ optionnel sur `CoachChatInput`, `coach-chat-flow.ts`) —
+texte déjà entièrement composé par l'appelant (même convention que `rideDebrief.summaryForPrompt`),
+injecté sous un bloc "ACTIVITÉS RÉCENTES" dans le contexte. Nouvelle règle de prompt dédiée,
+distincte du debrief post-sortie (celui-ci porte sur UNE sortie précise, déclenché automatiquement ;
+celle-ci porte sur PLUSIEURS sorties, à la demande de l'athlète, à tout moment) : pour un bilan
+général, croiser ces vraies sorties avec la récupération/le gouverneur déjà dans le contexte plutôt
+que de rester abstraite, citer les vraies dates/zones/RPE, et ne JAMAIS inventer une zone/un RPE/un
+ressenti absent de la liste.
+
+**`use-coach-chat.ts`** — `recentActivitiesDigest` calculé en `useMemo` depuis
+`recentHistoryActivities.data`/`athlete.data?.ftp`/`todayId` (tous déjà en main), passé dans
+`baseInput` à côté des autres blocs de contexte — zéro lecture Firestore/Intervals.icu
+supplémentaire.
+
+Tests (`coach-chat-types.test.ts`, 11 nouveaux : fenêtre 14j, exclusion WeightTraining, tri +
+plafond `maxEntries`, classification de zone depuis `icu_intensity` jamais traitée comme une
+fraction 0-1, zone `null` sans donnée exploitable, RPE/Feel lus et convertis, repli sur le type
+d'activité si le nom est vide, les deux cas de `formatRecentActivitiesDigest`) — 1237/1237 au
+total, tsc/eslint/build clean. Comme pour `recalibrate_plan`/`create_training_plan` avant lui,
+invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY`) — à confirmer par
+l'utilisateur à la prochaine conversation Stella qui demande un bilan sur plusieurs sorties
+récentes.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
