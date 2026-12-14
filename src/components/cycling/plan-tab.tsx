@@ -19,6 +19,7 @@ import { useUser } from '@/firebase'
 import { useAthlete, useFitnessChart } from '@/hooks/use-intervals'
 import { useTrainingPlan } from './use-training-plan'
 import { notifyPlanReady } from './notify-plan-ready'
+import { useBackgroundJobs } from './use-background-jobs'
 import { useTrainingPreferences } from './use-training-preferences'
 import { useGovernor } from './use-governor'
 import { currentPlanWeek, computePlanProgress, nearestGoalProximityForWeek, PHASE_LABELS, PHASE_BADGE_CLASS } from './training-plan-types'
@@ -99,6 +100,12 @@ export function PlanTab() {
     recalibrateNow, isRecalibrating, activities, athleteFtp,
   } = useTrainingPlan()
   const { user } = useUser()
+  // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts) —
+  // le `useState` local (isGenerating/isRecalibrating/generatingSessionsForWeek)
+  // ci-dessus se réinitialise si l'athlète navigue puis revient avant la fin
+  // d'une génération ; `isTypeRunning` reste correct dans ce cas puisqu'il
+  // lit l'état persisté dans Firestore plutôt qu'un état de composant.
+  const { isTypeRunning } = useBackgroundJobs()
   const today = format(new Date(), 'yyyy-MM-dd')
   const upcoming = upcomingGoals(goals, today)
   // Objectifs de qualité (VO2max/grimpeur/sprinteur...) — chantier "Gestion
@@ -178,6 +185,10 @@ export function PlanTab() {
   const handleGenerate = async () => {
     const selectedDatedGoals = upcoming.filter((g) => selectedGoalIds.has(g.id))
     if (selectedDatedGoals.length === 0) return
+    // Chantier "ça peut tourner en arrière-plan ?" — la génération peut
+    // prendre jusqu'à une minute (plusieurs semaines à composer) ; le dire
+    // tout de suite plutôt que de laisser l'athlète fixer le spinner.
+    toast({ title: 'Génération lancée', description: 'Vous pouvez naviguer ailleurs — on vous préviendra une fois le plan prêt.' })
     const ok = await generate([...selectedDatedGoals, ...qualityGoals], weeklyMinutes, { include: includeStrength, weeklyMinutes: strengthMinutes })
     if (ok) setShowNewPlanForm(false)
   }
@@ -366,8 +377,8 @@ export function PlanTab() {
               )}
             </div>
             <div className="flex gap-2">
-              <Button onClick={handleGenerate} disabled={isGenerating || selectedGoalIds.size === 0} className="gap-2">
-                {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              <Button onClick={handleGenerate} disabled={isGenerating || isTypeRunning('plan-create') || selectedGoalIds.size === 0} className="gap-2">
+                {(isGenerating || isTypeRunning('plan-create')) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
                 Générer le plan
               </Button>
               {activePlan && (
@@ -485,8 +496,8 @@ export function PlanTab() {
             <Button variant="outline" size="sm" onClick={() => setAvailabilityDialogOpen(true)} className="gap-2">
               <CalendarClock className="w-4 h-4" /> Disponibilité
             </Button>
-            <Button variant="outline" size="sm" onClick={recalibrateNow} disabled={isRecalibrating} className="gap-2">
-              {isRecalibrating ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+            <Button variant="outline" size="sm" onClick={recalibrateNow} disabled={isRecalibrating || isTypeRunning('recalibration')} className="gap-2">
+              {(isRecalibrating || isTypeRunning('recalibration')) ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
               Recalibrer
             </Button>
             <Button variant="outline" size="sm" onClick={() => setShowNewPlanForm(true)} className="gap-2">
@@ -592,10 +603,16 @@ export function PlanTab() {
             </div>
             <PlanWeekCalendar
               week={w}
-              isGenerating={generatingSessionsForWeek === w.weekNumber}
+              isGenerating={generatingSessionsForWeek === w.weekNumber || isTypeRunning('week-sessions')}
               sendingSessionKey={sendingSessionKey}
               canSendToIntervals={canSendToIntervals}
-              onRegenerate={() => generateWeekSessions(w)}
+              onRegenerate={() => {
+                // Chantier "ça peut tourner en arrière-plan ?" — jusqu'à 3
+                // appels IA en cascade (retry S05), la plus lente des 5
+                // générations couvertes.
+                toast({ title: 'Régénération lancée', description: 'Vous pouvez naviguer ailleurs — on vous préviendra une fois les séances prêtes.' })
+                void generateWeekSessions(w)
+              }}
               onSend={(session, index, dateId) => sendSessionToIntervals(session, w.weekNumber, index, dateId)}
               onMoveDate={(index, newDate) => moveSessionDate(w.weekNumber, index, newDate)}
               getCompletion={(session, index) => getSessionCompletion(w, session, index)}

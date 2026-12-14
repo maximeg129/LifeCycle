@@ -25,6 +25,7 @@ export const TOP_LEVEL_COLLECTIONS = [
   'ingredients', 'cyclingClothingItems', 'plants', 'pantryItems', 'shoppingListItems',
   'mealPlans', 'mealLogs', 'hydrationLogs', 'expenseCategories', 'monthlyBudgets',
   'expenses', 'tasks', 'healthMetrics', 'healthGoals', 'fcmTokens', 'strengthSessionAnalyses',
+  'backgroundJobs',
 ]
 
 // parent collection -> its nested subcollection name(s), deleted before the parent doc.

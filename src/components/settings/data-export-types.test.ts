@@ -53,6 +53,7 @@ describe('TOP_LEVEL_COLLECTIONS', () => {
       'ingredients', 'cyclingClothingItems', 'plants', 'pantryItems', 'shoppingListItems',
       'mealPlans', 'mealLogs', 'hydrationLogs', 'expenseCategories', 'monthlyBudgets',
       'expenses', 'tasks', 'healthMetrics', 'healthGoals', 'fcmTokens', 'strengthSessionAnalyses',
+      'backgroundJobs',
     ]
     for (const name of expected) {
       expect(TOP_LEVEL_COLLECTIONS, `missing '${name}'`).toContain(name)

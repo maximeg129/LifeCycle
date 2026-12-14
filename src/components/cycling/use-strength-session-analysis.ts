@@ -42,36 +42,13 @@ import { buildCoachContext } from './coach-context'
 import { useStrengthLogs } from './use-strength-logs'
 import { strengthSessionAnalysis, type StrengthSessionAnalysisOutput } from '@/ai/flows/strength-session-analysis-flow'
 import { exerciseHistory, totalWeightLiftedKg, type LoggedExercise, type StrengthSessionLog } from './strength-log-types'
+import { notifyGenerationReady } from './notify-generation-ready'
 import { describeActionDispatchError } from '@/lib/utils'
 import { format } from 'date-fns'
 
 interface StoredStrengthSessionAnalysis {
   userId: string
   analysis: StrengthSessionAnalysisOutput
-}
-
-/**
- * Envoie une notification push best-effort via l'Admin SDK côté serveur —
- * jamais bloquant pour l'appelant (voir push-notifications.ts). Nécessite le
- * jeton Firebase Auth du client (voir /api/notifications/send/route.ts, qui
- * vérifie ce jeton avant d'envoyer quoi que ce soit — jamais un uid pris en
- * clair côté serveur).
- */
-async function notifyAnalysisReady(idToken: string, title: string): Promise<void> {
-  try {
-    await fetch('/api/notifications/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-      body: JSON.stringify({
-        title: 'Analyse de séance prête',
-        body: title,
-        url: '/coach?tab=rides',
-      }),
-    })
-  } catch {
-    // Best-effort — une notification qui échoue ne doit jamais faire
-    // échouer l'analyse elle-même, déjà persistée avant cet appel.
-  }
 }
 
 /** logId: passer null tant qu'aucune analyse précise n'est à lire (voir l'en-tête). */
@@ -165,15 +142,7 @@ export function useStrengthSessionAnalysis(logId: string | null) {
       }
 
       // Notification best-effort — voir notifyAnalysisReady ci-dessus.
-      // Silencieusement omise sans jeton Firebase Auth valide (ne devrait
-      // pas arriver ici puisque `user` est déjà vérifié non-null, mais
-      // getIdToken() reste un appel réseau qui peut échouer).
-      try {
-        const idToken = await user.getIdToken()
-        await notifyAnalysisReady(idToken, `${log.title} — analyse prête`)
-      } catch {
-        // Best-effort, voir ci-dessus.
-      }
+      await notifyGenerationReady(user, 'Analyse de séance prête', `${log.title} — analyse prête`, '/coach?tab=rides')
 
       return true
     } catch (e) {

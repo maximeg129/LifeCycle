@@ -28,6 +28,7 @@ import { IntervalsOnboardingNotice } from './intervals-onboarding-notice'
 import { WorkoutProfileChart } from './workout-profile-chart'
 import { PlanAttentionBadge } from './plan-attention-badge'
 import { buildPlanAttentionItems } from './plan-attention-types'
+import { useBackgroundJobs } from './use-background-jobs'
 import { cn } from '@/lib/utils'
 
 const DEFAULT_MINUTES = 60
@@ -225,6 +226,8 @@ export function DailyWorkoutTab() {
     generatingSessionsForWeek,
     todaysCompletion,
   } = useDailyWorkout()
+  // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts).
+  const { isTypeRunning } = useBackgroundJobs()
 
   const [minutes, setMinutes] = useState(DEFAULT_MINUTES)
   const [rideLocation, setRideLocation] = useState('')
@@ -628,8 +631,8 @@ export function DailyWorkoutTab() {
             week={planWeek ?? undefined}
             onMoveDate={moveStrengthSessionDate}
           />
-          <Button variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength} className="gap-1.5">
-            {isGeneratingStrength ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shuffle className="w-3.5 h-3.5" />}
+          <Button variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength || isTypeRunning('daily-workout-strength')} className="gap-1.5">
+            {(isGeneratingStrength || isTypeRunning('daily-workout-strength')) ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shuffle className="w-3.5 h-3.5" />}
             Régénérer
           </Button>
         </div>
@@ -928,11 +931,11 @@ export function DailyWorkoutTab() {
                     <Shuffle className="w-3.5 h-3.5" />
                   </Button>
                   <Button
-                    variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength}
+                    variant="outline" size="sm" onClick={handleProposeStrength} disabled={isGeneratingStrength || isTypeRunning('daily-workout-strength')}
                     className="flex-1 justify-center"
                     aria-label="Proposer une séance de musculation" title="Proposer une séance de musculation"
                   >
-                    {isGeneratingStrength ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Dumbbell className="w-3.5 h-3.5" />}
+                    {(isGeneratingStrength || isTypeRunning('daily-workout-strength')) ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Dumbbell className="w-3.5 h-3.5" />}
                   </Button>
                 </div>
               </div>
@@ -1039,8 +1042,8 @@ export function DailyWorkoutTab() {
                 </div>
               </>
             )}
-            <Button onClick={handleGenerate} disabled={isGenerating} className="gap-2">
-              {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <Button onClick={handleGenerate} disabled={isGenerating || isTypeRunning('daily-workout')} className="gap-2">
+              {(isGenerating || isTypeRunning('daily-workout')) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
               Proposer une séance
             </Button>
           </CardContent>

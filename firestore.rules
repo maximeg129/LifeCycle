@@ -321,6 +321,22 @@ service cloud.firestore {
       }
 
       /**
+       * @description Suivi des générations IA en arrière-plan (plan,
+       * régénération de semaine, recalibration, proposition du jour,
+       * analyse de sortie) — voir background-job-types.ts. Un document par
+       * génération en cours, supprimé en cas de succès (le vrai résultat
+       * vit déjà dans son propre document) ou en cas d'échec une fois
+       * l'athlète prévenu.
+       * @path /users/{userId}/backgroundJobs/{jobId}
+       */
+      match /backgroundJobs/{jobId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && hasValidOwnerField(userId);
+        allow update: if isExistingOwner(userId) && isUnchanged('userId');
+        allow delete: if isExistingOwner(userId);
+      }
+
+      /**
        * @description Messages of the "Stella" coach chat — a flat,
        * append-only log (no update rule: a chat message is never edited
        * after the fact, only created or deleted as part of clearing history).

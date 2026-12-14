@@ -25,6 +25,8 @@ import { FirestorePermissionError } from '@/firebase/errors'
 import { buildCoachContext } from './coach-context'
 import { trainingPlanRecalibration } from '@/ai/flows/training-plan-recalibration-flow'
 import { weekNeedsRecalibration, computeActualWeeklyMinutes, diffPlanWeeks, applyRecalibration, defaultWeekRationale, stripDateTokensFromPlanText, type PlanWeek, type PlanWeekChange } from './training-plan-types'
+import { notifyGenerationReady } from './notify-generation-ready'
+import { createBackgroundJob, completeBackgroundJob, failBackgroundJob } from './background-jobs'
 import type { useCoachMemory } from './use-coach-memory'
 import type { useKJBudget } from './use-kj-budget'
 import type { useGovernor } from './use-governor'
@@ -99,7 +101,15 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
   // l'automatique reste silencieux.
   const [isRecalibrating, setIsRecalibrating] = useState(false)
 
-  const runRecalibration = useCallback(async (plan: RecalibratablePlan, throughWeekNumber: number) => {
+  /**
+   * `trackAsJob` : chantier "ça peut tourner en arrière-plan ?"
+   * (background-job-types.ts) — réservé à un déclenchement EXPLICITE
+   * (recalibrateNow, bouton/Stella) : l'automatique (l'effet ci-dessous)
+   * reste silencieux par design (voir son propre commentaire) et ne doit
+   * donc jamais faire apparaître un job dans l'indicateur global, qui
+   * signalerait à tort une action que l'athlète n'a pas demandée.
+   */
+  const runRecalibration = useCallback(async (plan: RecalibratablePlan, throughWeekNumber: number, trackAsJob = false) => {
     if (!user || !db || recalibratingRef.current) return
     const completedWeek = plan.weeks.find((w) => w.weekNumber === throughWeekNumber)
     const remainingWeeks = plan.weeks.filter((w) => w.weekNumber > throughWeekNumber)
@@ -107,6 +117,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
 
     recalibratingRef.current = true
     setIsRecalibrating(true)
+    const jobId = trackAsJob ? await createBackgroundJob(db, user.uid, 'recalibration', `Recalibration — semaine ${throughWeekNumber}`, '/plan') : null
     try {
       const actualMinutes = computeActualWeeklyMinutes(
         planActivities.data
@@ -167,6 +178,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       // appel explicite (recalibrateNow) reste informé via son propre
       // toast, posé par l'appelant après ce return.
       if (!result.ok) {
+        await failBackgroundJob(db, user.uid, jobId, result.error)
         console.error('[useRecalibratePlan] recalibration failed:', result.error)
         return
       }
@@ -210,8 +222,12 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       try {
         await updateDoc(ref, data)
       } catch {
+        await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'update', requestResourceData: data }))
+        return
       }
+      await completeBackgroundJob(db, user.uid, jobId)
+      if (trackAsJob) void notifyGenerationReady(user, 'Plan recalibré', `Semaines ajustées suite au bilan de la semaine ${throughWeekNumber}.`, '/plan')
     } finally {
       recalibratingRef.current = false
       setIsRecalibrating(false)
@@ -250,7 +266,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       toast({ title: 'Rien à recalibrer', description: 'Le plan est déjà à jour par rapport aux semaines terminées.' })
       return { recalibrated: false }
     }
-    await runRecalibration(activePlan, dueThroughWeek)
+    await runRecalibration(activePlan, dueThroughWeek, true)
     toast({ title: 'Plan recalibré', description: `Semaines ajustées suite au bilan de la semaine ${dueThroughWeek}.` })
     return { recalibrated: true, throughWeekNumber: dueThroughWeek }
   }, [activePlan, todayId, runRecalibration, toast])

@@ -43,6 +43,7 @@ import { KpiGrid, type KpiGridItem } from '@/components/ui/kpi-grid'
 import { Sparkles, Loader2, BatteryMedium, HeartPulse, ListChecks, CheckCircle2, LineChart, ChevronLeft, ChevronRight, Star, Info, AlertTriangle, ShieldAlert, HelpCircle, ClipboardX } from 'lucide-react'
 import type { RideAnalysisOutput } from '@/ai/flows/ride-analysis-flow'
 import { useRideAnalysis } from './use-ride-analysis'
+import { useBackgroundJobs } from '@/components/cycling/use-background-jobs'
 import { summarizeDurabilityForDisplay } from './ride-analysis-types'
 import { adherenceDeltaLabel } from './interval-adherence-types'
 import type { IntervalAdherenceVerdict } from './interval-adherence-types'
@@ -138,7 +139,12 @@ export function defaultRideLabel(ride: IntervalsActivity): string {
  * use-ride-analysis.ts lui-même.
  */
 function useRideAnalysisView({ activityId, ride, date, rideLabel }: { activityId: string | null; ride?: IntervalsActivity; date?: string; rideLabel: string }) {
-  const { analysis, durability, decoupling, plannedWorkout, intervalAdherence, chartSeries, isLoadingStored, isGenerating, canAnalyze, generate } = useRideAnalysis(activityId)
+  const { analysis, durability, decoupling, plannedWorkout, intervalAdherence, chartSeries, isLoadingStored, isGenerating: isGeneratingLocal, canAnalyze, generate } = useRideAnalysis(activityId)
+  // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts) —
+  // reste correct même si l'athlète ferme ce dialogue/panneau puis revient
+  // avant la fin, contrairement au `useState` local ci-dessus seul.
+  const { isTypeRunning } = useBackgroundJobs()
+  const isGenerating = isGeneratingLocal || isTypeRunning('ride-analysis')
   const durabilitySummary = summarizeDurabilityForDisplay(durability)
   const targetWindows = useMemo(
     () => (intervalAdherence ? buildIntervalTargetWindows(intervalAdherence.steps) : undefined),

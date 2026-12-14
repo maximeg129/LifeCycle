@@ -42,6 +42,8 @@ import {
 } from './training-plan-types'
 import { resolvedGoalKind, goalAnchorDate, sortGoalsForDisplay, type CoachGoal } from './coach-memory-types'
 import { notifyPlanReady } from './notify-plan-ready'
+import { notifyGenerationReady } from './notify-generation-ready'
+import { createBackgroundJob, completeBackgroundJob, failBackgroundJob } from './background-jobs'
 import { buildTrainingHistorySummary, formatTrainingHistoryForPrompt, currentWeekTrainingSummary, formatCurrentWeekForPrompt } from './training-history-types'
 import { buildRecoveryContext } from './recovery-context'
 import { describeActionDispatchError } from '@/lib/utils'
@@ -97,6 +99,13 @@ export function useCreateTrainingPlan(deps: CreateTrainingPlanDeps) {
     const weekCount = clampPlanWeeks(weeksUntilEvent(today, latestDate))
 
     setIsGenerating(true)
+    // Chantier "ça peut tourner en arrière-plan ?" (voir background-job-
+    // types.ts) : un job persisté dans Firestore, pas seulement le `useState`
+    // local ci-dessus — survit à une navigation vers un autre écran ET à un
+    // rechargement de page, pour que le bouton "Générer le plan" reste
+    // correctement désactivé si l'athlète revient avant la fin plutôt que
+    // de paraître disponible et inviter un double-déclenchement.
+    const jobId = await createBackgroundJob(db, user.uid, 'plan-create', `Génération du plan — ${primaryGoal.eventName}`, '/plan')
     try {
       const coachContext = buildCoachContext({
         today,
@@ -149,6 +158,7 @@ export function useCreateTrainingPlan(deps: CreateTrainingPlanDeps) {
         recovery: buildRecoveryContext(lifestyle.latest, governor.signals.hrvTrend, governor.signals.restingHR, lifestyle.readiness),
       })
       if (!result.ok) {
+        await failBackgroundJob(db, user.uid, jobId, result.error)
         toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: result.error })
         return false
       }
@@ -200,10 +210,12 @@ export function useCreateTrainingPlan(deps: CreateTrainingPlanDeps) {
       try {
         await setDoc(ref, data)
       } catch {
+        await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'create', requestResourceData: data }))
         return false
       }
 
+      await completeBackgroundJob(db, user.uid, jobId)
       toast({ title: 'Plan généré', description: `${planName} — ${weekCount} semaines` })
       void notifyPlanReady(
         user,
@@ -212,8 +224,10 @@ export function useCreateTrainingPlan(deps: CreateTrainingPlanDeps) {
           `Prochain objectif : ${primaryGoal.eventName} le ${goalAnchorDate(primaryGoal)}.\n\n` +
           `Ouvrez LifeCycle Pro pour consulter le détail du plan.`
       )
+      void notifyGenerationReady(user, 'Votre plan LifeCycle est prêt', `${planName} — ${weekCount} semaines`, '/plan')
       return true
     } catch (e) {
+      await failBackgroundJob(db, user.uid, jobId, describeActionDispatchError(e))
       toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de plan", description: describeActionDispatchError(e) })
       return false
     } finally {

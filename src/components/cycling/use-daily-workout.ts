@@ -38,6 +38,8 @@ import { useGenerateWeekSessions } from './use-generate-week-sessions'
 import { useLifestyleData } from '@/components/lifestyle/use-lifestyle-data'
 import { buildRecoveryNotes } from '@/components/lifestyle/lifestyle-types'
 import { useWeatherPreferences } from './use-weather-preferences'
+import { notifyGenerationReady } from './notify-generation-ready'
+import { createBackgroundJob, completeBackgroundJob, failBackgroundJob } from './background-jobs'
 import { describeActionDispatchError } from '@/lib/utils'
 
 interface IntervalsCredentialsDoc {
@@ -192,6 +194,8 @@ export function useDailyWorkout() {
     if (!user || !db) return null
     const availableMinutes = clampAvailableMinutes(rawMinutes)
     setIsGenerating(true)
+    // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts).
+    const jobId = await createBackgroundJob(db, user.uid, 'daily-workout', 'Proposition du jour')
     try {
       const coachContext = buildCoachContext({
         today: todayId,
@@ -262,6 +266,7 @@ export function useDailyWorkout() {
         windLimitKmh: weatherPrefs.data?.windLimitKmh,
       })
       if (!result.ok) {
+        await failBackgroundJob(db, user.uid, jobId, result.error)
         toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de séance", description: result.error })
         return null
       }
@@ -283,12 +288,16 @@ export function useDailyWorkout() {
       }
       try {
         await setDoc(ref, data)
+        await completeBackgroundJob(db, user.uid, jobId)
+        void notifyGenerationReady(user, 'Proposition du jour prête', proposal.title, '/cycling')
       } catch {
+        await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'create', requestResourceData: data }))
       }
 
       return proposal
     } catch (e) {
+      await failBackgroundJob(db, user.uid, jobId, describeActionDispatchError(e))
       toast({ variant: 'destructive', title: "L'IA n'a pas pu générer de séance", description: describeActionDispatchError(e) })
       return null
     } finally {
@@ -412,6 +421,9 @@ export function useDailyWorkout() {
   ): Promise<{ session: PlanWeekSessionWithValidation; weekNumber: number; index: number } | null> => {
     if (!user || !db || !activePlan || !planWeek) return null
     setIsGeneratingStrength(true)
+    // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts)
+    // — couvre toute la boucle de retry S05 ci-dessous, pas une seule tentative.
+    const jobId = await createBackgroundJob(db, user.uid, 'daily-workout-strength', 'Proposition de séance de musculation')
     try {
       const coachContext = buildCoachContext({
         today: todayId,
@@ -489,6 +501,7 @@ export function useDailyWorkout() {
           retryFeedback,
         })
         if (!result.ok) {
+          await failBackgroundJob(db, user.uid, jobId, result.error)
           toast({ variant: 'destructive', title: "L'IA n'a pas pu proposer de séance de musculation", description: result.error })
           return null
         }
@@ -512,7 +525,10 @@ export function useDailyWorkout() {
           toast({ variant: 'destructive', title: 'Séance de musculation générée mais incomplète', description: `Après ${MAX_STRENGTH_GENERATION_ATTEMPTS} tentatives, le coach IA n'a pas réussi à respecter entièrement la grille S05 (${retryFeedback}) — vérifiez le point de vigilance avant de l'utiliser.` })
         }
       }
-      if (!output || !strengthValidation) return null
+      if (!output || !strengthValidation) {
+        await failBackgroundJob(db, user.uid, jobId, 'Aucune proposition valide')
+        return null
+      }
 
       const newSession: PlanWeekSessionWithValidation = {
         sessionKind: 'strength',
@@ -540,11 +556,15 @@ export function useDailyWorkout() {
       try {
         await updateDoc(ref, { weeks })
       } catch {
+        await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'update', requestResourceData: { weeks } }))
         return null
       }
+      await completeBackgroundJob(db, user.uid, jobId)
+      void notifyGenerationReady(user, 'Séance de musculation prête', output.title, '/cycling')
       return { session: newSession, weekNumber: planWeek.weekNumber, index: targetIndex }
     } catch (e) {
+      await failBackgroundJob(db, user.uid, jobId, describeActionDispatchError(e))
       toast({ variant: 'destructive', title: "L'IA n'a pas pu proposer de séance de musculation", description: describeActionDispatchError(e) })
       return null
     } finally {

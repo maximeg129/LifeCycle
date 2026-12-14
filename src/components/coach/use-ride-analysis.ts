@@ -69,6 +69,8 @@ import {
   computePlanComplianceScore,
   type RideEfficiencyPoint,
 } from '@/domain/cycling/metrics/pro-ride-analysis'
+import { notifyGenerationReady } from '@/components/cycling/notify-generation-ready'
+import { createBackgroundJob, completeBackgroundJob, failBackgroundJob } from '@/components/cycling/background-jobs'
 import { describeActionDispatchError } from '@/lib/utils'
 
 interface IntervalsCredentialsDoc {
@@ -286,6 +288,9 @@ export function useRideAnalysis(activityId: string | null) {
       return false
     }
     setIsGenerating(true)
+    // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts)
+    // — le plus gros schéma de sortie IA de l'app, jamais notifié jusqu'ici.
+    const jobId = await createBackgroundJob(db, user.uid, 'ride-analysis', 'Analyse de sortie', '/coach?tab=rides')
     try {
       const res = await fetch(`/api/intervals/activities/${activityId}`, {
         headers: {
@@ -589,6 +594,7 @@ export function useRideAnalysis(activityId: string | null) {
       // laisser le coach IA hériter de données déjà corrompues.
       const zoneSanity = detectCorruptedZoneDistribution(powerZones, bestRpe(activity))
       if (zoneSanity.corrupted) {
+        await failBackgroundJob(db, user.uid, jobId, zoneSanity.reason ?? 'Données de zone incohérentes')
         toast({
           variant: 'destructive',
           title: 'Données de zone incohérentes',
@@ -649,6 +655,7 @@ export function useRideAnalysis(activityId: string | null) {
       })
 
       if (!result.ok) {
+        await failBackgroundJob(db, user.uid, jobId, result.error)
         toast({ variant: 'destructive', title: "L'IA n'a pas pu analyser la sortie", description: result.error })
         return false
       }
@@ -673,11 +680,15 @@ export function useRideAnalysis(activityId: string | null) {
       try {
         await setDoc(ref, data)
       } catch {
+        await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'create', requestResourceData: data }))
         return false
       }
+      await completeBackgroundJob(db, user.uid, jobId)
+      void notifyGenerationReady(user, 'Analyse de sortie prête', analysisWithHeadline.headline, '/coach?tab=rides')
       return true
     } catch (e) {
+      await failBackgroundJob(db, user.uid, jobId, describeActionDispatchError(e))
       toast({ variant: 'destructive', title: "L'IA n'a pas pu analyser la sortie", description: describeActionDispatchError(e) })
       return false
     } finally {

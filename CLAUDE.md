@@ -7188,6 +7188,101 @@ invérifiable en conditions réelles depuis ce sandbox (pas d'`ANTHROPIC_API_KEY
 l'utilisateur à la prochaine conversation Stella qui demande un bilan sur plusieurs sorties
 récentes.
 
+## Générations IA en arrière-plan — suivi persisté + notifications push manquantes
+
+Retour utilisateur : "ce qui est pénible sur l'application, c'est que les mises à jour, le
+rafraîchissement de l'IA, etc. prend du temps à générer. Est-il possible que ça se fasse en
+arrière-plan ?" Deux `AskUserQuestion` avant tout code : (1) quels boutons couvrir — l'utilisateur a
+choisi **les quatre** (génération de plan + régénération de semaine, recalibration, Proposition du
+jour/ajuster/alternative/muscu, analyse manuelle d'une sortie) plutôt qu'un sous-ensemble ; (2)
+comment l'indicateur "en cours" doit survivre à une navigation puis un retour — **persisté dans
+Firestore** (survit aussi à un rechargement de page), pas seulement un état partagé en mémoire.
+
+**Diagnostic, avant de construire quoi que ce soit** — ces boutons ne bloquaient déjà QUE leur
+propre composant (un simple `disabled`/spinner local, jamais toute la page), et comme l'app est une
+SPA Next.js, l'appel continue déjà de tourner en coulisses si l'athlète change d'onglet pendant la
+génération (le `Toaster` est monté une seule fois à la racine, donc le toast de fin arrive même
+après une navigation). Le vrai trou : l'indicateur "en cours" est un `useState` LOCAL au composant
+qui déclenche la génération — il disparaît au démontage (changement d'écran) et REPART À ZÉRO si
+l'athlète revient avant la fin, laissant le bouton "disponible" alors qu'une génération tourne déjà
+(risque réel de double-déclenchement, et aucune façon de savoir après un rechargement si une
+génération a réellement échoué ou si elle tourne encore). **Portée explicitement exclue, assumée
+dès le cadrage** : survivre à la fermeture COMPLÈTE de l'onglet/l'app exigerait un vrai job
+server-side (Admin SDK, comme le webhook Intervals.icu) pour CHAQUE bouton déclenché par
+l'utilisateur — un changement d'architecture bien plus large que ce que cette demande visait,
+non construit ici.
+
+**`background-job-types.ts`** (pur, testé) — `BackgroundJob` (`type`/`label`/`status: 'running'|
+'error'`/`startedAt` ISO/`resultHref?`/`error?`) + `isBackgroundJobStale()` : un job encore
+`'running'` après `BACKGROUND_JOB_STALE_AFTER_MS` (5 min, large marge au-delà de la plus lente des 5
+générations couvertes) est probablement un onglet fermé avant que son `finally` n'ait pu écrire la
+fin — jamais affiché comme "en cours" indéfiniment, jamais supprimé automatiquement non plus (pour
+ne pas faire disparaître silencieusement la preuve qu'une génération a été coupée).
+
+**Un seul document par génération en cours** (`users/{uid}/backgroundJobs/{jobId}`,
+`background-jobs.ts` pour l'écriture — `createBackgroundJob`/`completeBackgroundJob`/
+`failBackgroundJob`, best-effort par construction : si le suivi lui-même échoue, la VRAIE
+génération continue sans jamais être bloquée par ça) — **auto-nettoyant par construction** :
+succès → le job est SUPPRIMÉ (le vrai résultat vit déjà dans son propre document — plan/proposition/
+analyse — et un toast/une notification push le confirme déjà, rien de plus à dire côté job) ; échec
+→ reste visible (`status: 'error'`) jusqu'à ce que l'athlète le ferme, pour ne jamais laisser un
+échec silencieux si l'athlète avait déjà quitté l'écran au moment où il survient.
+
+**`use-background-jobs.ts`** (lecture, `useCollection`) — un seul hook partagé, lu par le widget
+d'affichage ET par chaque bouton concerné (pour dériver son `disabled` depuis `isTypeRunning(type)`
+plutôt que l'ancien `useState` local seul — les deux coexistent, `isTypeRunning` couvre le cas
+"revenu sur l'écran avant la fin" que le state local seul laissait filer).
+
+**`BackgroundJobsIndicator`** — widget mounté UNE SEULE FOIS dans `AppNavigation` (`sidebar.tsx`,
+comme le bouton flottant Stella juste à côté) pour rester visible depuis n'importe quel écran
+authentifié : invisible tant qu'il n'y a rien à dire (aucun job), sinon un petit badge
+(`top-3 right-3`) — spinner si tout va bien, triangle d'alerte si au moins un job en échec/périmé —
+qui ouvre une `Popover` listant chaque job (libellé, "en cours depuis...", ou le détail de l'échec),
+avec un bouton de fermeture pour les entrées en échec/périmées uniquement (jamais pour un job
+réellement en cours — rien ne peut l'annuler côté UI).
+
+**6 types de job, un par génération réellement distincte** (`plan-create`/`week-sessions`/
+`recalibration`/`daily-workout`/`daily-workout-strength`/`ride-analysis`) — `daily-workout`
+(ajuster/changer de séance/alternative) et `daily-workout-strength` (proposer une séance de
+musculation) restent deux types SÉPARÉS bien qu'ils vivent dans le même hook
+(`use-daily-workout.ts`) : les confondre aurait désactivé le bouton muscu pendant qu'une proposition
+vélo tourne (et inversement), deux actions pourtant indépendantes.
+
+**Recalibration — scope volontairement limité au déclenchement EXPLICITE** (`recalibrateNow()`,
+bouton "Recalibrer maintenant"/outil Stella `recalibrate_plan`) : `runRecalibration()` (déjà
+partagée avec l'effet automatique silencieux à l'ouverture de l'onglet, voir "Plan d'entraînement —
+figé par jour" plus haut) gagne un paramètre `trackAsJob = false` — l'automatique continue de ne
+JAMAIS créer de job ni de notification (silencieux par design, ce n'est pas une action que
+l'athlète a demandée), seul l'appel explicite passe `true`.
+
+**Notifications push ajoutées aux 4 flows qui n'en avaient encore AUCUNE** (`notify-generation-
+ready.ts`, nouveau helper partagé — même chemin `/api/notifications/send` que `notifyAnalysisReady`,
+extrait et réutilisé par les deux pour ne plus dupliquer la même fonction une quatrième/cinquième
+fois) : régénération de semaine, recalibration explicite, Proposition du jour (vélo ET muscu), et
+analyse manuelle d'une sortie — celle-ci portait le PLUS GROS schéma de sortie IA de l'app et n'avait
+jusqu'ici jamais notifié personne, contrairement à l'analyse automatique du webhook. La génération de
+plan avait déjà `notifyPlanReady` (email, Resend) — gagne en plus un push, pour la même raison que
+les autres (l'email seul ne s'affiche pas sur l'écran de verrouillage aussi vite qu'un push).
+
+**Reassurance au lancement** — un toast immédiat ("Vous pouvez naviguer ailleurs — on vous
+préviendra...") sur les deux générations les plus lentes (création de plan, régénération de
+semaine — jusqu'à 3 appels IA en cascade à cause du retry S05), en plus de la ligne de réassurance
+déjà présente dans la `Popover` de l'indicateur dès qu'au moins un job tourne.
+
+**`TOP_LEVEL_COLLECTIONS`/`firestore.rules`** — `backgroundJobs` ajoutée aux deux (même discipline
+que l'audit sécurité documenté plus haut dans ce fichier : toute nouvelle collection utilisateur,
+même éphémère, doit être couverte par l'export personnel/la suppression de compte dès sa création,
+plutôt que découverte manquante des mois plus tard).
+
+Tests (`background-job-types.test.ts`, nouveau, 6 tests pour `isBackgroundJobStale` ;
+`data-export-types.test.ts` mis à jour pour `backgroundJobs`) — 1258/1258 au total, tsc/eslint/build
+clean. **Non vérifié à l'écran** (même limite `favicon.ico` documentée partout ailleurs dans ce
+fichier pour le rendu) — le badge/la `Popover` de `BackgroundJobsIndicator` sont invérifiables
+visuellement dans ce sandbox ; les notifications push elles-mêmes restent invérifiables en
+conditions réelles (même limite déjà documentée pour les notifications push existantes) — à
+confirmer par l'utilisateur à la prochaine génération réelle d'un plan, d'une semaine, ou d'une
+analyse de sortie.
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :
@@ -7208,6 +7303,7 @@ Toutes les données utilisateur sont sous `users/{uid}/` :
 | `users/{uid}/coachChatMessages` | `{messageId}` | Log plat du chat "Stella" : role (`user`/`assistant`), content, createdAt — append-only, aucune règle `update` (un message n'est jamais modifié, seulement créé ou supprimé en vidant l'historique) |
 | `users/{uid}/rideAnalyses` | `{activityId}` | Analyse IA complète d'une sortie (sortie `rideAnalysis`), keyée par l'id d'activité Intervals.icu — un doc par sortie, écrasé à la régénération ("Régénérer" dans le dialogue) |
 | `users/{uid}/coachLibrary` | `{entryId}` | Bibliothèque du coach : title, authors, sourceType (`etude`/`article`/`livre`/`note-coach`), url, tags[], summary, fullText (optionnel, collé ou extrait d'un PDF) — voir section "Bibliothèque du coach" plus bas |
+| `users/{uid}/backgroundJobs` | `{jobId}` | Suivi des générations IA en arrière-plan (type/label/status/startedAt/error) — voir "Générations IA en arrière-plan" plus haut ; auto-nettoyant (supprimé en cas de succès), visible jusqu'à fermeture manuelle en cas d'échec |
 
 ### Hooks Firebase
 

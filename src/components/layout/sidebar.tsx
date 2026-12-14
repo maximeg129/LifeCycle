@@ -37,6 +37,7 @@ import { CommandPalette } from '@/components/search/command-palette'
 import { APP_VERSION, formatVersionLabel } from '@/lib/version'
 import { LifeCycleMark } from './lifecycle-mark'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { BackgroundJobsIndicator } from '@/components/cycling/background-jobs-indicator'
 
 // Vie & Santé et Finances ont été retirées de la nav principale : leurs
 // métriques les plus utiles (sommeil/HRV/readiness) vivent maintenant dans
@@ -111,6 +112,11 @@ export function AppNavigation() {
       <Suspense fallback={null}>
         <StellaDeepLinkListener onOpen={() => setStellaOpen(true)} />
       </Suspense>
+
+      {/* Chantier "ça peut tourner en arrière-plan ?" (background-job-
+          types.ts) — monté une seule fois ici, comme le bouton Stella
+          ci-dessous, pour rester visible depuis n'importe quel écran. */}
+      <BackgroundJobsIndicator />
 
       {/* ── Desktop Sidebar ──────────────────────────────────────── */}
       <aside className="hidden md:flex flex-col w-64 h-screen fixed left-0 top-0 bg-background border-r border-border/60 z-40">

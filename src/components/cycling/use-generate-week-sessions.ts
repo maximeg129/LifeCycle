@@ -47,6 +47,8 @@ import { applyPreRaceIntensityGuard } from './plan-calendar-types'
 import { goalAnchorDate, resolvedGoalKind, GOAL_KIND_LABELS } from './coach-memory-types'
 import { recentStrengthSessionPatterns } from './strength-session-plan-types'
 import { validateStrengthSession, describeBlockedStrengthChecks, MAX_STRENGTH_GENERATION_ATTEMPTS } from '@/domain/cycling/validation/strengthSessionValidator'
+import { notifyGenerationReady } from './notify-generation-ready'
+import { createBackgroundJob, completeBackgroundJob, failBackgroundJob } from './background-jobs'
 import { describeActionDispatchError } from '@/lib/utils'
 import { useTrainingPreferences } from './use-training-preferences'
 import type { useCoachMemory } from './use-coach-memory'
@@ -81,6 +83,11 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
   const generateWeekSessions = useCallback(async (week: PlanWeek): Promise<boolean> => {
     if (!user || !db || !activePlan) return false
     setGeneratingSessionsForWeek(week.weekNumber)
+    // Chantier "ça peut tourner en arrière-plan ?" (background-job-types.ts)
+    // — la plus lente des 5 générations couvertes (jusqu'à
+    // MAX_STRENGTH_GENERATION_ATTEMPTS appels IA en cascade) : le job
+    // couvre TOUTE la boucle de retry ci-dessous, pas une seule tentative.
+    const jobId = await createBackgroundJob(db, user.uid, 'week-sessions', `Semaine ${week.weekNumber} — régénération`, '/plan')
     try {
       const coachContext = buildCoachContext({
         today: format(new Date(), 'yyyy-MM-dd'),
@@ -188,6 +195,7 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
           retryFeedback,
         })
         if (!result.ok) {
+          await failBackgroundJob(db, user.uid, jobId, result.error)
           toast({ variant: 'destructive', title: "L'IA n'a pas pu générer les séances de la semaine", description: result.error })
           return false
         }
@@ -332,13 +340,18 @@ export function useGenerateWeekSessions(deps: GenerateWeekSessionsDeps) {
         try {
           await updateDoc(ref, { weeks })
         } catch {
+          await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
           errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'update', requestResourceData: { weeks } }))
           return false
         }
+        await completeBackgroundJob(db, user.uid, jobId)
+        void notifyGenerationReady(user, 'Séances de la semaine prêtes', `Semaine ${week.weekNumber} — nouvelles séances générées`, '/plan')
         return true
       }
+      await failBackgroundJob(db, user.uid, jobId, 'Aucune tentative valide')
       return false
     } catch (e) {
+      await failBackgroundJob(db, user.uid, jobId, describeActionDispatchError(e))
       toast({ variant: 'destructive', title: "L'IA n'a pas pu générer les séances de la semaine", description: describeActionDispatchError(e) })
       return false
     } finally {
