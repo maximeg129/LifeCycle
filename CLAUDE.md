@@ -7283,6 +7283,44 @@ conditions réelles (même limite déjà documentée pour les notifications push
 confirmer par l'utilisateur à la prochaine génération réelle d'un plan, d'une semaine, ou d'une
 analyse de sortie.
 
+## Bug réel corrigé : "Recalibrer" affichait toujours "Plan recalibré", même en échec
+
+Retour utilisateur, juste après le chantier ci-dessus : "Ça ne se met pas à jour ou prend beaucoup
+de temps" — pointant, via deux `AskUserQuestion` de clarification, la Recalibration du plan
+(bouton "Recalibrer maintenant", `plan-tab.tsx`).
+
+**Root cause, confirmée par lecture de code** — `recalibrateNow()` (`use-recalibrate-plan.ts`)
+appelait `runRecalibration(activePlan, dueThroughWeek, true)` SANS jamais lire son résultat :
+l'ancienne signature ne renvoyait rien (`Promise<void>`), donc le toast "Plan recalibré" s'affichait
+de façon INCONDITIONNELLE dès qu'une semaine était due à recalibrer — que l'appel IA
+(`trainingPlanRecalibration`) ait réellement réussi, échoué (`!result.ok`), ou que l'écriture
+Firestore finale ait été refusée. L'athlète voyait "Plan recalibré" alors que rien n'avait changé à
+l'écran, sans jamais savoir qu'il fallait réessayer — exactement "ça ne se met pas à jour". Le volet
+"prend beaucoup de temps" n'est pas un bug en soi (voir "Passage à Sonnet 5 pour TOUS les flows"
+plus haut — un modèle plus capable mais plus lent par appel, y compris pour ce flow) mais aggrave le
+symptôme : un appel plus long qui finit par échouer silencieusement laisse l'athlète attendre pour
+rien, avec un faux message de succès à la fin.
+
+**Correctif** — `runRecalibration()` renvoie désormais un booléen honnête (`Promise<boolean>`) :
+`false` sur chacun des trois points d'échec déjà gérés en interne (garde d'entrée/semaine
+introuvable, `!result.ok`, échec de `updateDoc`), `true` seulement une fois l'écriture Firestore
+réellement passée. `recalibrateNow()` lit ce résultat pour choisir le bon toast — "La recalibration
+a échoué... réessayez dans un instant" (`variant: 'destructive'`, même convention que les autres
+toasts d'échec de génération de ce fichier) plutôt que "Plan recalibré" à tort. L'effet automatique
+silencieux (à l'ouverture de l'onglet) continue d'ignorer la valeur de retour — comportement
+inchangé, il n'a jamais affiché de toast de toute façon. L'appelant Stella (`recalibrate_plan`, voir
+"Stella ajuste le plan" plus haut) lisait déjà honnêtement `{recalibrated, throughWeekNumber?}` —
+seul le bouton UI avait ce défaut, jamais corrigé jusqu'ici car sa propre documentation disait
+explicitement "le bouton 'Recalibrer maintenant' l'ignore (le toast suffit)" — une affirmation
+correcte pour le cas "rien à recalibrer" (déjà géré), jamais vérifiée pour le cas "a réellement
+échoué".
+
+Aucune nouvelle logique pure (changement de signature + branchement d'un toast existant) — 1258/1258
+tests inchangés, tsc/eslint/build clean. **Invérifiable en conditions réelles depuis ce sandbox**
+(pas d'`ANTHROPIC_API_KEY`) — à confirmer par l'utilisateur au prochain clic sur "Recalibrer
+maintenant", particulièrement si l'appel met du temps (Sonnet 5) : soit un vrai succès, soit un échec
+désormais honnêtement signalé plutôt qu'un faux "Plan recalibré".
+
 ## Modèle de Données Firestore
 
 Toutes les données utilisateur sont sous `users/{uid}/` :

@@ -109,11 +109,11 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
    * donc jamais faire apparaître un job dans l'indicateur global, qui
    * signalerait à tort une action que l'athlète n'a pas demandée.
    */
-  const runRecalibration = useCallback(async (plan: RecalibratablePlan, throughWeekNumber: number, trackAsJob = false) => {
-    if (!user || !db || recalibratingRef.current) return
+  const runRecalibration = useCallback(async (plan: RecalibratablePlan, throughWeekNumber: number, trackAsJob = false): Promise<boolean> => {
+    if (!user || !db || recalibratingRef.current) return false
     const completedWeek = plan.weeks.find((w) => w.weekNumber === throughWeekNumber)
     const remainingWeeks = plan.weeks.filter((w) => w.weekNumber > throughWeekNumber)
-    if (!completedWeek || remainingWeeks.length === 0) return
+    if (!completedWeek || remainingWeeks.length === 0) return false
 
     recalibratingRef.current = true
     setIsRecalibrating(true)
@@ -180,7 +180,7 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       if (!result.ok) {
         await failBackgroundJob(db, user.uid, jobId, result.error)
         console.error('[useRecalibratePlan] recalibration failed:', result.error)
-        return
+        return false
       }
       const output = result.data
       // Même repli déterministe que generate() (use-training-plan.ts) — le
@@ -224,10 +224,11 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       } catch {
         await failBackgroundJob(db, user.uid, jobId, 'Écriture Firestore refusée')
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path: ref.path, operation: 'update', requestResourceData: data }))
-        return
+        return false
       }
       await completeBackgroundJob(db, user.uid, jobId)
       if (trackAsJob) void notifyGenerationReady(user, 'Plan recalibré', `Semaines ajustées suite au bilan de la semaine ${throughWeekNumber}.`, '/plan')
+      return true
     } finally {
       recalibratingRef.current = false
       setIsRecalibrating(false)
@@ -257,7 +258,16 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
    * donc les mêmes garde-fous : si rien n'est dû, ne force RIEN et le dit
    * honnêtement plutôt que de re-recalibrer une semaine déjà traitée.
    * Renvoie l'issue (recalibré ou non) — Stella s'en sert pour composer sa
-   * réponse, le bouton "Recalibrer maintenant" l'ignore (le toast suffit).
+   * réponse.
+   *
+   * ⚠️ Bug réel corrigé (retour utilisateur : "ça ne se met pas à jour ou
+   * prend beaucoup de temps") : ce toast affichait "Plan recalibré" de
+   * façon INCONDITIONNELLE dès qu'une semaine était due, même si
+   * `runRecalibration` échouait réellement (appel IA en erreur, ou
+   * écriture Firestore refusée) — l'athlète voyait un message de succès
+   * alors que rien n'avait changé à l'écran, sans jamais savoir qu'il
+   * fallait réessayer. `runRecalibration` renvoie désormais un booléen
+   * honnête, lu ici pour choisir le bon toast plutôt qu'ignoré.
    */
   const recalibrateNow = useCallback(async (): Promise<{ recalibrated: boolean; throughWeekNumber?: number }> => {
     if (!activePlan) return { recalibrated: false }
@@ -266,7 +276,15 @@ export function useRecalibratePlan(deps: RecalibratePlanDeps) {
       toast({ title: 'Rien à recalibrer', description: 'Le plan est déjà à jour par rapport aux semaines terminées.' })
       return { recalibrated: false }
     }
-    await runRecalibration(activePlan, dueThroughWeek, true)
+    const success = await runRecalibration(activePlan, dueThroughWeek, true)
+    if (!success) {
+      toast({
+        title: 'La recalibration a échoué',
+        description: "Le coach IA n'a pas pu recalibrer le plan (réponse invalide ou écriture refusée) — réessayez dans un instant.",
+        variant: 'destructive',
+      })
+      return { recalibrated: false }
+    }
     toast({ title: 'Plan recalibré', description: `Semaines ajustées suite au bilan de la semaine ${dueThroughWeek}.` })
     return { recalibrated: true, throughWeekNumber: dueThroughWeek }
   }, [activePlan, todayId, runRecalibration, toast])
